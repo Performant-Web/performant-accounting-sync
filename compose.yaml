@@ -56,6 +56,12 @@ services:
         // Query Monitor without its db.php drop-in, so the test suite's
         // database layer is WordPress's own.
         define( 'QM_DB_SYMLINK', false );
+        // WooCommerce's recommended minimum. WP-CLI runs without opcache, so
+        // WordPress, WooCommerce 11.4 and the dev plugins peak at ~131 MB, just
+        // under PHP's default 128M: a plain `wp` (bin/check's `wp option get
+        // home`, the specs' helpers) ran out of memory (#185). WordPress raises
+        // memory_limit to this before any plugin loads.
+        define( 'WP_MEMORY_LIMIT', '256M' );
     volumes:
       - .:/var/www/html/wp-content/plugins/performant-accounting-sync-for-woocommerce
       # The image's Composer tools, filled by bin/dev from /opt/perfcron/vendor,
