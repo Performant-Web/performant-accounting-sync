@@ -1,0 +1,46 @@
+name: triage
+
+# Community issues and PRs (from people outside the team) get the `triage`
+# label, so the team reads them first and adds them to the board after
+# (factory#259). It looks only at who opened each item, never its text, and
+# runs the default branch's script, never PR code: no pull_request_target.
+# PRs from forks are labelled by the hourly pass, because pull_request runs
+# from forks get a read-only token.
+
+on:
+  issues:
+    types: [opened, reopened, transferred]
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "List what would be labelled, without labelling"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: triage
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Label community issues and PRs for triage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry_run == true }}
+        run: node .github/scripts/triage.mjs

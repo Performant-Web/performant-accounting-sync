@@ -1,0 +1,387 @@
+name: developer
+# The run's title says why it was dispatched (ci#43 §2): queue.yml
+# passes merge, ready or changes, the scheduler Worker clock, a person hand.
+# Alarms count a clock run that finds work no event dispatched as a missed
+# event; nothing else reads this.
+run-name: developer · ${{ inputs.cause || 'hand' }}
+
+# The developer agent (factory#305 and #301): each hour at :41 the factory's
+# scheduler Worker dispatches it (free repos :41, Pro :11; factory#328). It
+# takes this repo's next issue (the oldest `ready`; never `proposed` or
+# `needs-human`) and works on it with Opus, as the performant-agent app.
+#
+# The machinery is the factory's, checked out read-only at run time into
+# _factory/: the picker, egress.sh (the egress allowlist, then no sudo), the
+# tool server (bin/check, WP-CLI and bin/dev from main's copy, so the agent
+# never holds the docker socket), run.sh and prompts/developer.md.
+#
+# Only `workflow_dispatch`: never pull_request or issue
+# events, so nothing an outsider writes can reach the secrets. The agent's
+# token is the app's, for this repo only, without `workflows`. The repo is
+# public, so its logs are too: the transcript is not uploaded, and the run
+# report goes on the PR as before.
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Work on this issue instead of the next one: Performant-Web/performant-accounting-sync-for-woocommerce#<number>"
+        type: string
+        default: ""
+      cause:
+        description: "Why this run: merge, ready, changes (queue.yml), redo (this workflow), clock (the scheduler Worker) or hand"
+        type: string
+        default: hand
+
+permissions: {}
+
+# One run at a time: a run still going is never overlapped or cancelled, and
+# the next one waits. (GitHub keeps one waiting run; a newer one replaces it,
+# which only drops a slot that would have found the same queue.)
+concurrency:
+  group: developer
+  cancel-in-progress: false
+
+jobs:
+  pick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: developer-pick
+      cancel-in-progress: false
+    permissions:
+      actions: read
+    outputs:
+      repo: ${{ steps.pick.outputs.repo }}
+      number: ${{ steps.pick.outputs.number }}
+      url: ${{ steps.pick.outputs.url }}
+      mode: ${{ steps.pick.outputs.mode }}
+      follow-up: ${{ steps.pick.outputs.follow-up }}
+      pr: ${{ steps.pick.outputs.pr }}
+      reason: ${{ steps.pick.outputs.reason }}
+      effort: ${{ steps.pick.outputs.effort }}
+      model: ${{ steps.pick.outputs.model }}
+    steps:
+      # Read-only: this repo's issues, PRs and checks, and the factory (the
+      # picker).
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: performant-accounting-sync,factory
+          permission-contents: read
+          permission-issues: read
+          permission-pull-requests: read
+          permission-checks: read
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/factory
+          token: ${{ steps.app.outputs.token }}
+          path: _factory
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - id: pick
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          RUNS_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ISSUE: ${{ inputs.issue }}
+          ONLY_REPO: ${{ github.repository }}
+          WORKFLOW: developer.yml
+          # Whose `ready` label counts (factory#83); the accounts risk-gate trusts.
+          APPROVERS: Mike-pw
+          AGENT_BOT: ${{ steps.app.outputs.app-slug }}[bot]
+          # This workflow acts on mode `redo` (the redo job below): a stuck PR is
+          # closed and done again from main (factory DECISIONS row 111).
+          REDO: "1"
+        run: node _factory/.github/scripts/agent-pick.mjs
+
+  run:
+    # Named after its repo: the picker reads it to see which repos are busy.
+    name: run (${{ needs.pick.outputs.repo }})
+    needs: pick
+    if: needs.pick.outputs.repo != '' && needs.pick.outputs.mode != 'needs-human' && needs.pick.outputs.mode != 'redo'
+    concurrency:
+      group: developer-run
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions: {}
+    env:
+      TARGET: ${{ needs.pick.outputs.repo }}
+      ISSUE_NUMBER: ${{ needs.pick.outputs.number }}
+      ISSUE_URL: ${{ needs.pick.outputs.url }}
+      MODE: ${{ needs.pick.outputs.mode }}
+      FOLLOW_UP: ${{ needs.pick.outputs.follow-up }}
+      PR_NUMBER: ${{ needs.pick.outputs.pr }}
+      AGENT_EFFORT: ${{ needs.pick.outputs.effort }}
+      # The picker names the model (factory rows 97 and 111): Haiku for a small
+      # issue, Sonnet for a follow-up, Opus otherwise. The fallback is for a picker
+      # older than that.
+      AGENT_MODEL: ${{ needs.pick.outputs.model || (needs.pick.outputs.mode == 'resume' && 'claude-sonnet-5-5' || 'claude-opus-5-5') }}
+    steps:
+      - id: deadline
+        run: echo "at=$(date -u -d '+50 minutes' '+%H:%M UTC')" >> "$GITHUB_OUTPUT"
+
+      # The agent's token: this repo only, no `workflows`, so it can't change CI.
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: performant-accounting-sync
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+          permission-checks: read
+          permission-actions: read
+
+      # The factory's machinery, read-only; this token isn't kept.
+      - id: factory
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: factory
+          permission-contents: read
+
+      - id: bot
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          echo "name=${SLUG}[bot]" >> "$GITHUB_OUTPUT"
+          echo "id=$(gh api "/users/${SLUG}%5Bbot%5D" --jq .id)" >> "$GITHUB_OUTPUT"
+
+      - name: Claim the issue
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$MODE" = resume ]; then
+            gh issue edit "$ISSUE_NUMBER" -R "$TARGET" --remove-label agent-waiting-ci
+            gh issue comment "$ISSUE_NUMBER" -R "$TARGET" --body "Agent follow-up ${FOLLOW_UP} of 4 started: $RUN_URL (CI finished on #${PR_NUMBER})"
+          else
+            gh issue edit "$ISSUE_NUMBER" -R "$TARGET" --add-label agent-working
+            gh issue comment "$ISSUE_NUMBER" -R "$TARGET" --body "Agent run started: $RUN_URL"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/factory
+          token: ${{ steps.factory.outputs.token }}
+          path: _factory
+          persist-credentials: false
+          sparse-checkout: |
+            .github/agent
+            .github/scripts/agent-report.mjs
+            prompts
+
+      - name: Git as the bot
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          BOT_NAME: ${{ steps.bot.outputs.name }}
+          BOT_ID: ${{ steps.bot.outputs.id }}
+        run: |
+          set -euo pipefail
+          printf '_factory/\nartifacts/\n' >> .git/info/exclude
+          git config user.name "$BOT_NAME"
+          git config user.email "${BOT_ID}+${BOT_NAME}@users.noreply.github.com"
+          gh auth setup-git
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      # bin/dev up from main, before the egress rules (images pulled now).
+      - name: Dev stack
+        run: |
+          set -euo pipefail
+          .github/scripts/dev-image.sh most-common
+          _factory/.github/agent/dev-setup.sh "$PWD" "$RUNNER_TEMP/dev-stack"
+          echo "DEV_STACK_DIR=$RUNNER_TEMP/dev-stack" >> "$GITHUB_ENV"
+
+      - name: Install Claude Code
+        run: _factory/.github/agent/setup.sh
+
+      # 50 minutes, inside the job's 60: a run that reached the job limit was
+      # cancelled with its report unposted (12-15, pdf-invoices#29; factory#328's audit).
+      - name: Agent
+        id: agent
+        timeout-minutes: 50
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          DEADLINE: ${{ steps.deadline.outputs.at }}
+        run: |
+          set -euo pipefail
+          # The egress allowlist for this shell and all it starts, the tool
+          # server (check, wp, dev), then no sudo (factory#82, #102, #301).
+          sudo _factory/.github/agent/egress.sh "$$" --tools "$PWD" "$DEV_STACK_DIR" "$PATH"
+          tools="Bash,Read,Write,Edit,Glob,Grep,WebSearch,$(jq -r '.mcpServers | keys | map("mcp__" + .) | join(",")' "$DEV_STACK_DIR/mcp.json")"
+          {
+            cat _factory/prompts/developer.md
+            printf '\n## This run\n\n- Issue: %s\n- Repo: %s, checked out here.\n- The factory is checked out read-only in _factory/.\n- Deadline: %s, when the job stops; date -u tells the time.\n' "$ISSUE_URL" "$TARGET" "$DEADLINE"
+            printf -- '- The dev stack is up (bin/dev, http://localhost:8888). Your Bash can'"'"'t reach Docker or the site: run bin/check with the dev-tools check tool (mode fast or full), WP-CLI with its wp tool, and bin/dev up or reset with its dev tool. bin/check'"'"'s logs are in /run/agent-tools/check-logs/.\n'
+            if [ "$MODE" = resume ]; then
+              printf -- '- Follow-up %s of 4: CI has finished on PR #%s. Check out its branch and continue from step 2 of "Iterate on CI".\n' "$FOLLOW_UP" "$PR_NUMBER"
+            fi
+          } > "$RUNNER_TEMP/prompt.md"
+          mkdir -p artifacts
+          _factory/.github/agent/run.sh "$RUNNER_TEMP/prompt.md" 80 "$tools" artifacts/transcript.jsonl "$DEV_STACK_DIR/mcp.json"
+          jq -r 'select(.type=="result") | "\(.subtype): \(.num_turns) turns, \(.duration_ms / 60000 | floor) min"' artifacts/transcript.jsonl
+
+      # Turns, tokens, minutes and peak context, from the root-owned copy
+      # egress.sh made before the agent started. No secrets.
+      - name: Run report
+        if: always()
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          [ -f /opt/agent-post/agent-report.mjs ] && [ -f artifacts/transcript.jsonl ] || exit 0
+          node /opt/agent-post/agent-report.mjs artifacts/transcript.jsonl "$RUN_URL" > "$RUNNER_TEMP/run-report.md"
+          cat "$RUNNER_TEMP/run-report.md" >> "$GITHUB_STEP_SUMMARY"
+          # Why the model stopped, as an annotation alarms and heal read by job
+          # (ci#43 §1). None means the model never started. JSON only: a
+          # factory copy older than --stop prints the report instead.
+          stop="$(node /opt/agent-post/agent-report.mjs --stop artifacts/transcript.jsonl | head -n 1 || true)"
+          case "$stop" in '{"stop":'*) echo "::notice title=agent-stop::$stop" ;; esac
+
+      # A fresh token for the two report steps: the run's own is an hour old by a
+      # long run's end, and both reports then failed with HTTP 401.
+      - id: report
+        if: always()
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: performant-accounting-sync
+          permission-pull-requests: write
+          permission-issues: write
+
+      - name: Run report on the PR
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.report.outputs.token }}
+        run: |
+          set -euo pipefail
+          [ -f "$RUNNER_TEMP/run-report.md" ] || exit 0
+          pr="$(gh pr list -R "$TARGET" --state all --limit 100 --json number,headRefName \
+            --jq "[.[] | select(.headRefName | startswith(\"agent/$ISSUE_NUMBER-\"))][0].number // empty")"
+          if [ -n "$pr" ]; then
+            gh pr comment "$pr" -R "$TARGET" --body-file "$RUNNER_TEMP/run-report.md"
+          else
+            gh issue comment "$ISSUE_NUMBER" -R "$TARGET" --body-file "$RUNNER_TEMP/run-report.md"
+          fi
+
+      # A run whose agent started keeps `agent-working`: a person looks, then removes
+      # it to retry. One that died before that (an image, a registry, npm) did no work,
+      # so its issue goes back to the queue at once. A follow-up's PR holds its issue.
+      - name: Report a failed run
+        if: failure() || cancelled()
+        env:
+          GH_TOKEN: ${{ steps.report.outputs.token }}
+          AGENT: ${{ steps.agent.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "${AGENT:-skipped}" = skipped ] && [ "$MODE" != resume ]; then
+            gh issue edit "$ISSUE_NUMBER" -R "$TARGET" --remove-label agent-working
+            gh issue comment "$ISSUE_NUMBER" -R "$TARGET" --body "Agent run stopped before the agent started: $RUN_URL. No work was done, so the issue is back in the queue."
+          else
+            gh issue comment "$ISSUE_NUMBER" -R "$TARGET" --body "Agent run did not finish: $RUN_URL. The issue keeps \`agent-working\` so it isn't picked again; remove that label to retry."
+          fi
+
+  # A waiting issue a follow-up can't help (4 used, no CI, no PR). Only gh runs.
+  # Short-lived branches (factory DECISIONS row 111): a PR stuck after two
+  # follow-ups or 24 hours is closed and its issue freed, so the next pick does
+  # it again from current main. The picker decides (mode `redo`); this acts.
+  redo:
+    needs: pick
+    if: needs.pick.outputs.mode == 'redo'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # actions: write only to start the next run (the last step), as queue.yml does.
+    permissions:
+      actions: write
+    env:
+      TARGET: ${{ needs.pick.outputs.repo }}
+      ISSUE_NUMBER: ${{ needs.pick.outputs.number }}
+      PR_NUMBER: ${{ needs.pick.outputs.pr }}
+      REDO: ${{ needs.pick.outputs.follow-up }}
+      REASON: ${{ needs.pick.outputs.reason }}
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: performant-accounting-sync
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+
+      - name: Close the PR and free the issue
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          gh pr close "$PR_NUMBER" -R "$TARGET" --delete-branch --comment "Closed to be done again from \`main\`: $REASON"
+          gh issue edit "$ISSUE_NUMBER" -R "$TARGET" --remove-label agent-working,agent-waiting-ci
+          gh issue comment "$ISSUE_NUMBER" -R "$TARGET" --body "Agent redo ${REDO} of 2: $REASON The next run starts this issue fresh."
+
+      # A redo writes no code, so nothing would start the next run until the
+      # clock's next tick. Start it now; it waits in this workflow's queue.
+      - name: Start the next run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run developer.yml -R "$GITHUB_REPOSITORY" -f cause=redo
+
+  hand-off:
+    needs: pick
+    if: needs.pick.outputs.mode == 'needs-human'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      TARGET: ${{ needs.pick.outputs.repo }}
+      ISSUE_NUMBER: ${{ needs.pick.outputs.number }}
+      REASON: ${{ needs.pick.outputs.reason }}
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: performant-accounting-sync
+          permission-issues: write
+
+      - name: Hand the issue to a person
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          gh issue edit "$ISSUE_NUMBER" -R "$TARGET" --remove-label agent-waiting-ci --add-label needs-human
+          gh issue comment "$ISSUE_NUMBER" -R "$TARGET" --body "$REASON The agent has stopped resuming this issue; a person decides what's next, then removes \`needs-human\` (and \`agent-working\` to let the agent pick it up again). $RUN_URL"

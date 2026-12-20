@@ -1,0 +1,59 @@
+name: queue
+
+# The queue is the trigger (factory DECISIONS row 108): the developer runs when
+# something changes what there is to do, not when a clock says so. This file
+# holds no secret and reads nothing from the event but its kind: it asks
+# GitHub to dispatch developer.yml, which re-picks from the queue exactly as a
+# scheduler slot would. developer.yml stays `workflow_dispatch` only, so no
+# event an outsider can cause reaches the agent's token (its header).
+#
+#   - A PR merged into main: the next issue in this repo can start (its files
+#     are free, its dependency may be closed).
+#   - An issue labelled `ready`: there is new work (the picker still checks who
+#     added the label).
+#   - A PR labelled `changes-requested` (the reviewer app posts COMMENT reviews
+#     and sets the label, so the label is the event): a follow-up.
+#
+# The scheduler Worker keeps a sparse clock as the fallback for a missed event
+# and for red checks and conflicts the picker resumes. developer.yml's
+# concurrency keeps one run going and one waiting; extra events are dropped,
+# which loses nothing, since the waiting run re-picks the same queue.
+#
+# Fork PRs: GITHUB_TOKEN is read-only there and could not dispatch; the `if`
+# leaves them out before the step runs. A dispatch made with GITHUB_TOKEN does
+# start a workflow_dispatch run (GitHub's one exception to its no-recursion
+# rule), the same way ci.yml starts review.yml.
+
+on:
+  pull_request:
+    types: [closed, labeled]
+    branches: [main]
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+# No cancel-in-progress: the planner labels ready, priority and size within a
+# second, and cancelling the earlier runs would drop most ready bursts (Fable
+# as Operator, 12-14). Extra dispatches collapse in developer.yml's own queue.
+concurrency:
+  group: queue
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    if: >-
+      (github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged && github.event.pull_request.head.repo.full_name == github.repository)
+      || (github.event_name == 'issues' && github.event.label.name == 'ready')
+      || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'changes-requested' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      # The run's title names the event (ci#43 §2): merge, ready or changes,
+      # from the event's kind only, never its text.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          CAUSE: ${{ github.event_name == 'issues' && 'ready' || (github.event.action == 'closed' && 'merge' || 'changes') }}
+        run: gh workflow run developer.yml -R "$GITHUB_REPOSITORY" -f cause="$CAUSE"

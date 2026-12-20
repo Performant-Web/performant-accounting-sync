@@ -1,0 +1,129 @@
+name: risk-gate
+
+# Copied from Performant-Web/factory at a9e4821 (factory#160, #173), plus factory#210 (dedecee); keep in step with it.
+# Labels each pull request by risk (RISK.md), then is the required
+# "risk-gate" check:
+#   low    -> pass
+#   medium -> pass once the PR has the `lead-approved` label, added by Mike's
+#             account (the lead acts through it)
+#   high   -> pass once the PR has the `mike-approved` label, added by Mike
+# The `needs-human` label forces high, and so does any change under .github/.
+# A new push takes `lead-approved` and `mike-approved` off again (#148): an
+# approval is for the commits it saw.
+# Rules: .github/scripts/risk-gate.mjs, run from the PR's base commit.
+#
+# The required check is the `risk-gate` commit status on the head, not this
+# job (factory#305, DECISIONS row 82): pending (yellow) while the PR waits for
+# its approval, success once approved or low, failure only for a real problem.
+# A pending required status blocks the merge just as a failure does. The job is
+# named `risk-gate (decide)` so its own check run never matches the required
+# name, and it fails only when the verdict is failure. #173's trap (a check
+# run posted through the Checks API never matched) doesn't apply to commit
+# statuses, which have no check suite.
+#
+# Label events go to risk-gate-labels.yml, which re-runs this workflow's
+# newest run for the head when a label the decision reads changes (#160), so
+# every risk-gate verdict comes from here. A re-run keeps the run's
+# created_at, the push time approvals are judged against (#148).
+# risk-gate-workflows.test.mjs checks both files.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: read
+  actions: read # when the head was last pushed (#148)
+  statuses: write # the risk-gate commit status (factory#305)
+
+jobs:
+  decide:
+    name: risk-gate (decide)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # One group per PR head: a newer event on the same head (a push's run, its
+    # label re-runs) replaces the older one, but a run for another head never
+    # cancels this one. Reopening a PR after a push made while it was closed
+    # starts runs for both heads at once; with one group per PR, the old
+    # head's run could cancel the new head's and leave it with no verdict.
+    concurrency:
+      group: risk-gate-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+      cancel-in-progress: true
+    steps:
+      # First, so a run that dies later never leaves an older success standing.
+      - name: Mark deciding
+        id: mark
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: >-
+          gh api "repos/$REPO/statuses/$HEAD_SHA" -f state=pending -f context=risk-gate
+          -f "description=Deciding…" -f "target_url=$RUN_URL" --silent
+
+      # Dependabot's runs get a read-only token, so they can't write labels;
+      # the Decide step works out their tier itself.
+      - name: Label by risk
+        if: github.actor != 'dependabot[bot]'
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        with:
+          sync-labels: true
+
+      # The decision runs from the PR's base commit, never the PR's own copy,
+      # so a PR cannot change the rules it is judged by. Only APPROVERS'
+      # approval labels count: the Performant Agent bot's never do (row 40).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      # Only until risk-gate.mjs is on the base branch (the PR that adds it):
+      # then the PR's own copy decides, as in risk-gate-labels.yml.
+      - if: hashFiles('base/.github/scripts/risk-gate.mjs') == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: base
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Decide
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          # Approvals count only if added after the last push (#148).
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          APPROVERS: Mike-pw
+          # Until the first wordpress.org submission (factory DECISIONS row 111): the
+          # developer's medium PRs merge on green. Remove STAGE at the release gate.
+          STAGE: pre-launch
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          RISK_GATE_POSTED: ${{ runner.temp }}/risk-gate-posted
+        run: node base/.github/scripts/risk-gate.mjs
+
+      # Only while the base branch's risk-gate.mjs predates the status (the PR
+      # that adds it): post the old verdict, its exit code, as the status.
+      - name: Post the base script's verdict
+        if: always() && steps.mark.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          POSTED: ${{ runner.temp }}/risk-gate-posted
+          OUTCOME: ${{ steps.decide.outcome }}
+        run: |
+          [ -s "$POSTED" ] && exit 0
+          if [ "$OUTCOME" = success ]; then state=success; desc="Approved or low risk"; else state=failure; desc="See the run: no verdict was posted"; fi
+          gh api "repos/$REPO/statuses/$HEAD_SHA" -f "state=$state" -f context=risk-gate -f "description=$desc" -f "target_url=$RUN_URL" --silent

@@ -1,0 +1,52 @@
+<?xml version="1.0"?>
+<ruleset name="Performant Accounting Sync for WooCommerce">
+	<description>WordPress Coding Standards (incl. security sniffs) and PHP 8.0+ compatibility.</description>
+
+	<file>performant-accounting-sync-for-woocommerce.php</file>
+	<file>uninstall.php</file>
+	<file>src</file>
+	<file>tests/phpunit</file>
+
+	<arg name="extensions" value="php"/>
+	<arg name="colors"/>
+	<arg value="sp"/>
+
+	<config name="testVersion" value="8.0-"/>
+	<config name="minimum_wp_version" value="6.8"/>
+
+	<rule ref="WordPress"/>
+	<rule ref="PHPCompatibilityWP"/>
+
+	<rule ref="WordPress.WP.I18n">
+		<properties>
+			<property name="text_domain" type="array">
+				<element value="performant-accounting-sync-for-woocommerce"/>
+			</property>
+		</properties>
+	</rule>
+
+	<rule ref="WordPress.NamingConventions.PrefixAllGlobals">
+		<properties>
+			<property name="prefixes" type="array">
+				<element value="perfacct"/>
+				<element value="Performant\AccountingSync"/>
+			</property>
+		</properties>
+	</rule>
+
+	<!-- One class per file, named after the class (PSR-4, CLAUDE.md), not class-foo.php. -->
+	<rule ref="WordPress.Files.FileName">
+		<exclude-pattern>/src/*</exclude-pattern>
+		<exclude-pattern>/tests/*</exclude-pattern>
+	</rule>
+
+	<!-- Test methods are named for what they prove; docblocks on each would repeat the name. -->
+	<rule ref="Squiz.Commenting.FunctionComment.Missing">
+		<exclude-pattern>/tests/*</exclude-pattern>
+	</rule>
+
+	<!-- Test method names follow PHPUnit, not WordPress naming. -->
+	<rule ref="WordPress.NamingConventions.ValidFunctionName">
+		<exclude-pattern>/tests/*</exclude-pattern>
+	</rule>
+</ruleset>

@@ -1,0 +1,70 @@
+# The dev stack (factory#292, step 2): run it with bin/dev, which reads the
+# versions from .dev.env. No wp-env.
+#   db  MariaDB or MySQL from Docker Hub (DB_IMAGE), data on tmpfs (fast; gone
+#       on "bin/dev down")
+#   wp  the cm-dev image: WordPress on Apache, WP-CLI, the test suite and the
+#       dev tools. This checkout is the plugin; vendor/ comes from the image.
+name: perfacct
+
+services:
+  db:
+    image: ${DB_IMAGE:-mariadb:10.11}
+    # MYSQL_* names: the mysql images read them, and the mariadb images too.
+    environment:
+      MYSQL_DATABASE: wordpress
+      MYSQL_USER: wordpress
+      MYSQL_PASSWORD: wordpress
+      MYSQL_ROOT_PASSWORD: root # dev only: the stack never leaves this machine
+    tmpfs:
+      - /var/lib/mysql
+    # mariadb images ship healthcheck.sh; on mysql, a ping over TCP only answers
+    # once the entrypoint's setup server (no networking) has made way for the
+    # real one.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - if command -v healthcheck.sh >/dev/null; then healthcheck.sh --connect --innodb_initialized; else mysqladmin ping -h 127.0.0.1 -uroot -proot --silent; fi
+      interval: 1s
+      timeout: 5s
+      retries: 60
+
+  wp:
+    # bin/dev sets DEV_IMAGE_REF: the setup's pin from docker/dev/pins.env
+    # (tag@sha256:digest), or the tag given by hand.
+    image: ghcr.io/performant-web/cm-dev:${DEV_IMAGE_REF:-most-common}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WP_PORT:-8888}:80"
+    # Docker's default seccomp profile, plus the namespace calls Chrome's
+    # sandbox needs, so Playwright runs in here with the sandbox on (bin/check).
+    security_opt:
+      # bin/dev sets DEV_TOOLS (its own checkout), so the profile is never the one
+      # in the code under test.
+      - seccomp=${DEV_TOOLS:-.}/docker/dev/seccomp-chrome.json
+    environment:
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD: wordpress
+      WORDPRESS_DB_NAME: wordpress
+      WORDPRESS_DEBUG: "1"
+      WORDPRESS_CONFIG_EXTRA: |
+        define( 'WP_DEBUG_LOG', true );
+        define( 'WP_DEBUG_DISPLAY', false );
+        define( 'SCRIPT_DEBUG', true );
+        // Query Monitor without its db.php drop-in, so the test suite's
+        // database layer is WordPress's own.
+        define( 'QM_DB_SYMLINK', false );
+    volumes:
+      - .:/var/www/html/wp-content/plugins/performant-accounting-sync-for-woocommerce
+      # The image's Composer tools, filled by bin/dev from /opt/perfcron/vendor,
+      # so the checkout needs no composer install (and no network).
+      - vendor:/var/www/html/wp-content/plugins/performant-accounting-sync-for-woocommerce/vendor
+      # The same for node_modules: links into /opt/perfcron/node_modules, for
+      # Playwright (bin/check).
+      - node_modules:/var/www/html/wp-content/plugins/performant-accounting-sync-for-woocommerce/node_modules
+
+volumes:
+  vendor:
+  node_modules:

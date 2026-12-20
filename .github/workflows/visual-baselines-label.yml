@@ -1,0 +1,28 @@
+name: visual-baselines-label
+
+# The label `update-baselines` on a pull request from this repo has its
+# screenshot baselines made again (visual-baselines.yml, from main). The
+# developer can add a label but can't run Playwright's setup in its sandbox
+# (3d#26). Its own file, because queue.yml passes nothing from the event on.
+# Holds no secret and runs no code from the pull request; the branch name goes
+# through the environment, never into shell text.
+
+on:
+  pull_request:
+    types: [labeled]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  dispatch:
+    if: github.event.label.name == 'update-baselines' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: gh workflow run visual-baselines.yml -R "$GITHUB_REPOSITORY" -f branch="$BRANCH"

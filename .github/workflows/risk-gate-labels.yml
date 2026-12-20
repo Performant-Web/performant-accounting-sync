@@ -1,0 +1,78 @@
+name: risk-gate-labels
+
+# Label events for risk-gate (#119 item 2, #160). risk-gate.yml takes every
+# other pull_request event and posts the required risk-gate status.
+#
+# When a label the decision reads changes (`risk:*`, `needs-human`,
+# `lead-approved`, `mike-approved`: risk-gate.mjs GATE_LABELS), this re-runs
+# risk-gate.yml's newest run for the PR's head instead of reporting a result
+# of its own (#160). So there is one risk-gate verdict per head, always from
+# risk-gate.yml: before, a passing label run sat beside the push's failing run
+# and the ruleset kept the PR blocked. A re-run keeps the run's created_at,
+# the push time approvals are judged against (#148). Other labels (`ready`,
+# `agent-working`, the board's) skip the job and cost no runner minutes.
+#
+# A job skipped by its `if` reports success under its name, and a success
+# named `risk-gate` would satisfy the required check, so this job is never
+# named risk-gate. Skipped, it takes a concurrency group of its own, so it
+# never cancels a re-run that is waiting. risk-gate-workflows.test.mjs keeps
+# the filter in step with GATE_LABELS.
+#
+# Ported from factory (#160, factory#173) for cm#48 and cm#49, where the
+# passing label run sat beside the push's failing one until it was re-run by
+# hand.
+#
+# GitHub compares the label names without case, so `Mike-Approved` re-runs the
+# gate too: re-running it more is always safe.
+
+on:
+  pull_request:
+    types: [labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  rerun:
+    name: re-run risk-gate
+    if: ${{ startsWith(github.event.label.name, 'risk:') || contains(fromJSON('["needs-human","lead-approved","mike-approved"]'), github.event.label.name) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 6 # waits up to 4 min for a running gate run
+    permissions:
+      contents: read
+      pull-requests: read # the PR's head now
+      actions: write # re-runs the head's risk-gate.yml run (#160)
+    concurrency:
+      group: ${{ (startsWith(github.event.label.name, 'risk:') || contains(fromJSON('["needs-human","lead-approved","mike-approved"]'), github.event.label.name)) && format('risk-gate-rerun-{0}', github.event.pull_request.number) || format('label-ignored-{0}', github.run_id) }}
+      cancel-in-progress: true
+    steps:
+      # From the PR's base commit, like the decision.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      # Only until risk-gate-rerun.mjs is on the base branch (the PR that adds
+      # it, #160).
+      - if: hashFiles('base/.github/scripts/risk-gate-rerun.mjs') == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: pr
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Re-run risk-gate.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          dir="base"
+          [ -f base/.github/scripts/risk-gate-rerun.mjs ] || dir="pr"
+          node "$dir/.github/scripts/risk-gate-rerun.mjs"

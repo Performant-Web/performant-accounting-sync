@@ -1,0 +1,12 @@
+/vendor/
+/node_modules/
+/artifacts/
+/dist/
+/playwright-report/
+/test-results/
+/tests/e2e/.auth/
+.wp-env.override.json
+.phpunit.result.cache
+.phpunit.cache/
+/.dev.state
+/.check-logs/

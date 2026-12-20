@@ -1,0 +1,224 @@
+name: ci
+
+# Every pull request: lint (PHPCS + PHPStan) and WordPress.org Plugin Check; the tests run in
+# dev-check.yml (bin/check --full in the pinned dev image, factory#292: the required check since
+# 12-12, after 11 agreements with wp-stack and 1 disagreement that dev-check got right). Pushes
+# to main run Performant-Web/ci's wp-stack.yml on the most-common stack; nightly and manual runs
+# run every version entry (oldest supported, most common, newest), the other stacks and the large
+# fixture (QUALITY.md §4). A wp-release/<version> PR (factory#124) still runs the full matrix.
+# Reports, traces, videos and every log are always uploaded. The building blocks are public
+# (factory#263): pin them by full commit SHA.
+#
+# Spend (factory#119, Performant-Web/ci README "ci-plan"): a docs-only PR runs every
+# job, so the required checks are met, but skips their work; a push to main runs lint and the
+# most-common stack (the PR ran every version on the same code); the nightly runs only if main
+# changed since the last successful one, and every Monday regardless. Required jobs are never
+# skipped by `if`: GitHub reports a skipped job as passing.
+#
+# Drafts (factory#212, Mike's terms) apply to the wp-release matrix: a draft PR tests only the
+# most-common stack; the other legs still report their names and skip their steps. Marking the
+# PR ready, and every push to a ready PR, runs every leg.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    # ready_for_review: a draft tested only most-common, so marking it ready runs every leg.
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 3 * * *" # nightly: every version entry and the other stacks
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Scheduled runs only: has main changed since the last successful nightly?
+  # Skipped (and free) on every other event.
+  plan:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+    steps:
+      - id: plan
+        uses: Performant-Web/ci/.github/actions/ci-plan@ce9dc2e127b01ea1f1b6de6b567c75e913a7fae8 # v1.0.0
+
+  lint:
+    needs: plan
+    # If the plan fails or is skipped, run.
+    if: always() && needs.plan.outputs.mode != 'skip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5 # p95 0.4 min (factory#119)
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - id: plan
+        if: github.event_name == 'pull_request'
+        uses: Performant-Web/ci/.github/actions/ci-plan@ce9dc2e127b01ea1f1b6de6b567c75e913a7fae8 # v1.0.0
+
+      - name: Nothing to lint
+        if: steps.plan.outputs.docs-only == 'true'
+        run: echo "Docs-only pull request." | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.plan.outputs.docs-only != 'true'
+        with:
+          persist-credentials: false
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        if: steps.plan.outputs.docs-only != 'true'
+        with:
+          php-version: "8.3"
+          tools: composer:v2
+          coverage: none
+
+      - if: steps.plan.outputs.docs-only != 'true'
+        run: composer install --no-interaction --no-progress
+
+      - name: composer.lock matches composer.json
+        if: steps.plan.outputs.docs-only != 'true'
+        run: composer validate --no-check-publish
+
+      - name: PHPCS
+        if: steps.plan.outputs.docs-only != 'true'
+        run: composer phpcs
+
+      - name: PHPStan
+        if: steps.plan.outputs.docs-only != 'true'
+        run: composer phpstan
+
+  # PHPUnit, the fixture, Playwright and the debug-log check on every version entry
+  # (Performant-Web/ci's defaults), on its production-like stack
+  # (#16): both sites log notices (WP_DEBUG on, display off), an account per role,
+  # Chrome stable with its sandbox on, every log uploaded. Nightly and manual runs
+  # add MySQL 8.0 and 8.4, a Redis object cache, a 128M host and the large fixture.
+  # Not on ordinary PRs since 12-12 (factory#292): dev-check.yml is their test
+  # run and the required check. Not on pushes to main since 12-13 either (80/20,
+  # Mike): the PR tested the same tree, and at ~45 merges a day this was the
+  # largest Actions cost. A merge-order break shows up in the nightly instead.
+  # The nightly, manual runs and wp-release/<version> PRs (the full matrix on a
+  # new WordPress) run here.
+  stack:
+    needs: plan
+    if: always() && needs.plan.outputs.mode != 'skip' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'wp-release/'))
+    permissions:
+      contents: read
+      pull-requests: read # the docs-only check lists the PR's files
+    uses: Performant-Web/ci/.github/workflows/wp-stack.yml@ce9dc2e127b01ea1f1b6de6b567c75e913a7fae8 # v1.0.0
+    with:
+      # A WordPress release bump (wp-release/<version>, factory#124): the full matrix.
+      # Otherwise by event: scheduled and manual "nightly".
+      mode: ${{ startsWith(github.head_ref, 'wp-release/') && 'nightly' || '' }}
+      skip-docs-only: true
+      # A draft PR tests only most-common; the other legs report their required names and
+      # skip their steps (factory#212). Ready PRs, and marking a draft ready, run every leg.
+      drafts-most-common-only: true
+      # WooCommerce on every leg (SPEC §11, #50), so the WooCommerce listener tests run here
+      # and don't skip. The dev image has it too (.dev.env, WOOCOMMERCE=on). The same versions
+      # as performant-3d-viewer: 10.7.1 is the newest that runs on WordPress 6.8. One release
+      # back (11.2.x) needs Performant-Web/ci to give one entry two WooCommerce versions.
+      companions: >-
+        {"oldest-supported": ["https://downloads.wordpress.org/plugin/woocommerce.10.7.1.zip"],
+         "*": ["https://downloads.wordpress.org/plugin/woocommerce.11.3.2.zip"]}
+      # Every step runs even if an earlier one fails, so one run shows everything.
+      # PHPUnit reinstalls the tests site, which deletes its accounts: make them again.
+      test-command: |
+        status=0
+        npm run test:php || status=1
+        node "$WP_STACK_DIR/bin/accounts.mjs" || status=1
+        # The browser is Chrome stable; Playwright needs only its ffmpeg, for the videos.
+        npx playwright install ffmpeg || status=1
+        npm run test:e2e || status=1
+        node .github/scripts/debug-log.mjs "$WP_STACK_DIR/logs" || status=1
+        exit "$status"
+
+  # Not on pushes: the PR checked the same code.
+  plugin-check:
+    needs: plan
+    if: always() && needs.plan.outputs.mode != 'skip' && github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10 # p95 2.6 min (factory#119)
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - id: plan
+        if: github.event_name == 'pull_request'
+        uses: Performant-Web/ci/.github/actions/ci-plan@ce9dc2e127b01ea1f1b6de6b567c75e913a7fae8 # v1.0.0
+
+      - name: Nothing to check
+        if: steps.plan.outputs.docs-only == 'true'
+        run: echo "Docs-only pull request." | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.plan.outputs.docs-only != 'true'
+        with:
+          persist-credentials: false
+
+      # Check what ships to wordpress.org: the repo minus .distignore.
+      - name: Build the distributable
+        if: steps.plan.outputs.docs-only != 'true'
+        run: npm run dist
+
+      # The release zip, as WordPress.org will receive it.
+      - name: Zip it
+        if: steps.plan.outputs.docs-only != 'true'
+        working-directory: dist
+        run: zip -qr performant-accounting-sync-for-woocommerce.zip performant-accounting-sync-for-woocommerce
+
+      # Everything a WordPress.org reviewer would bounce (factory WPORG.md, factory#123).
+      - name: WordPress.org readiness
+        if: steps.plan.outputs.docs-only != 'true'
+        uses: Performant-Web/ci/.github/actions/wporg-readiness@ce9dc2e127b01ea1f1b6de6b567c75e913a7fae8 # v1.0.0
+        with:
+          zip: dist/performant-accounting-sync-for-woocommerce.zip
+
+      # wp-env's images, in the action below, come from Docker Hub.
+      - name: Docker Hub mirror
+        if: steps.plan.outputs.docs-only != 'true'
+        run: .github/scripts/docker-mirror.sh
+
+      - uses: wordpress/plugin-check-action@10857da14b6c2246d15402b3e69f777edcf8c12e # v1.1.9
+        if: steps.plan.outputs.docs-only != 'true'
+        with:
+          build-dir: ./dist/performant-accounting-sync-for-woocommerce
+          slug: performant-accounting-sync-for-woocommerce
+
+  # factory#305: once every leg is green, ask review.yml (as it is on main) to
+  # review this PR. Only for PRs from this repo: a fork PR's token can't
+  # dispatch, and review.yml's own guard refuses it anyway. Not a required
+  # check, and nothing here holds a secret.
+  request-review:
+    needs: [lint, stack, plugin-check]
+    # `stack` is skipped on ordinary PRs, so the default "every need succeeded" would skip this too.
+    if: >-
+      !cancelled() && needs.lint.result == 'success' && needs.plugin-check.result == 'success'
+      && (needs.stack.result == 'success' || needs.stack.result == 'skipped')
+      && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        # Three tries: GitHub answered HTTP 500 here on 12-15, which turned ci red
+        # and cost a PR a developer follow-up (factory#328's audit).
+        run: |
+          for _ in 1 2 3; do
+            gh workflow run review.yml -R "$GITHUB_REPOSITORY" -f pr="$PR" -f sha="$SHA" && exit 0
+            sleep 10
+          done
+          exit 1

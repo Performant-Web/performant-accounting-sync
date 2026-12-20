@@ -1,0 +1,144 @@
+name: visual-baselines
+
+# Makes the screenshot baselines (tests/e2e/*-snapshots/*.png) again, in the
+# pinned dev image that compares them, and proposes them. The developer's
+# sandbox can't run Playwright's global setup or download an artifact, so a
+# change that moves pixels, or a new baseline, parked its issue (3d#26).
+#
+#   gh workflow run visual-baselines.yml                    main: opens a PR
+#   gh workflow run visual-baselines.yml -f branch=<name>   a PR's branch: one
+#                                                           commit on that branch
+#   the label `update-baselines` on a PR from this repo     the same (visual-baselines-label.yml)
+#
+# Two jobs, so the code under test never runs beside a token that can write:
+#   render   checks out the branch, read-only token, no secrets. The scripts
+#            that start Docker are main's (tools/); the branch is mounted.
+#   propose  holds the app's token and runs only main's copy of
+#            visual-baselines.mjs, which takes PNG files under
+#            tests/e2e/<spec>-snapshots/ from the artifact and nothing else.
+#
+# Only workflow_dispatch: no event an outsider can cause starts it. A
+# regenerated baseline is accepted by whoever reviews the PR: its description
+# shows each image before and after.
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "The branch to make baselines for (main opens a PR; any other gets a commit)"
+        type: string
+        default: main
+
+permissions: {}
+
+concurrency:
+  group: visual-baselines-${{ inputs.branch }}
+  cancel-in-progress: false
+
+jobs:
+  render:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.head.outputs.sha }}
+    env:
+      QUERY_MONITOR: "off"
+      DEV_ROOT: ${{ github.workspace }}/plugin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tools
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/${{ inputs.branch }}
+          path: plugin
+          persist-credentials: false
+
+      - id: head
+        run: echo "sha=$(git -C plugin rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Get the images
+        working-directory: tools
+        run: .github/scripts/dev-image.sh most-common
+
+      - name: bin/dev up
+        run: tools/bin/dev up
+
+      # Writes only the images that no longer match, or that are missing, then
+      # runs the same specs again without writing: they must pass.
+      - name: bin/check --baselines
+        run: |
+          set -o pipefail
+          tools/bin/check --baselines | tee /tmp/check.txt
+          { echo '### bin/check --baselines'; echo; echo '```'; cat /tmp/check.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stack output on failure
+        if: failure()
+        run: tools/bin/dev shell 'tail -n 100 /var/www/html/wp-content/debug.log' || true
+
+      - name: Collect what changed
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/baselines"
+          cd plugin
+          git status --porcelain -uall -- 'tests/e2e/*-snapshots/*.png' | cut -c4- | while IFS= read -r f; do
+            [ -f "$f" ] && cp --parents "$f" "$RUNNER_TEMP/baselines/"
+          done
+          find "$RUNNER_TEMP/baselines" -type f | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: baselines
+          path: ${{ runner.temp }}/baselines/
+          if-no-files-found: ignore
+
+  propose:
+    needs: render
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # actions: read only to list and fetch this run's artifact.
+    permissions:
+      actions: read
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: performant-accounting-sync
+          permission-contents: write
+          permission-pull-requests: write
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Download the images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/baselines"
+          n="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '[.artifacts[] | select(.name == "baselines")] | length')"
+          if [ "$n" != 0 ]; then
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n baselines -D "$RUNNER_TEMP/baselines"
+          fi
+
+      # Commits through the API, so no checkout of the branch is needed here.
+      - name: Propose them
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          BRANCH: ${{ inputs.branch }}
+          SHA: ${{ needs.render.outputs.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node .github/scripts/visual-baselines.mjs "$RUNNER_TEMP/baselines"

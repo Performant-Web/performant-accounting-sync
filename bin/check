@@ -1,0 +1,516 @@
+#!/usr/bin/env bash
+# bin/check: the plugin's checks on the running dev stack (factory#292, step 3).
+# Starts the stack (bin/dev up) if it isn't running.
+#
+#   bin/check [--fast]   files changed against origin/main (committed or not):
+#                        PHPCS and PHPStan on them, ESLint on changed JS,
+#                        PHPUnit for the changed classes (the whole suite when
+#                        unclear), one Playwright spec if admin UI files changed
+#   bin/check --gate     what CI requires of a pull request before the plugin's
+#                        first release (factory DECISIONS row 111): everything
+#                        in --full, but only the Playwright specs changed
+#                        against the base; the whole suite runs nightly
+#   bin/check --full     everything: ESLint on assets/js/, PHPUnit single site
+#                        and multisite, the query budget (wp profile), Plugin
+#                        Check on the distributable, every Playwright spec
+#   bin/check --baselines
+#                        writes the screenshot baselines that no longer match, or
+#                        are missing, then runs those specs again to prove them
+#                        (visual-baselines.yml runs this and opens the PR; look at
+#                        every changed image before you accept it)
+#   bin/check --base REF compare against REF instead of origin/main
+#
+# All end with the debug.log check: no notice, warning or deprecation from our
+# files, and no fatal error, written during the run. Prints one line per check
+# (at most 20 in all), keeps the full output in .check-logs/, and exits
+# non-zero if anything failed. In CI it also prints the failing Playwright
+# assertions and retries a failed test once (e2e_ci_details).
+set -euo pipefail
+
+# TOOLS and ROOT as in bin/dev: DEV_ROOT checks another checkout with this
+# copy's scripts; DEV_LOGS moves .check-logs.
+TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="${DEV_ROOT:-$TOOLS}"
+ROOT="$(cd "$ROOT" && pwd)"
+cd "$ROOT"
+
+LOGS="${DEV_LOGS:-$ROOT/.check-logs}"
+PLUGIN=/var/www/html/wp-content/plugins/performant-accounting-sync-for-woocommerce
+DEBUG_LOG=/var/www/html/wp-content/debug.log
+# The spec bin/check --fast runs when admin UI files change. Point it at the
+# main screen's spec once there is one.
+UI_SPEC=tests/e2e/smoke.spec.ts
+
+MODE=fast
+BASE=origin/main
+FAILED=0
+SUMMARY=()
+
+DETAILS=()
+die() {
+	echo "bin/check: $*" >&2
+	exit 2
+}
+
+usage() {
+	sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--fast) MODE=fast ;;
+	--gate) MODE=gate ;;
+	--full) MODE=full ;;
+	--baselines) MODE=baselines ;;
+	--base)
+		[ $# -ge 2 ] || die "--base needs a git ref"
+		BASE=$2
+		shift
+		;;
+	--base=*) BASE=${1#*=} ;;
+	-h | --help | help)
+		usage
+		exit 0
+		;;
+	*) die "unexpected '$1' (bin/check --help)" ;;
+	esac
+	shift
+done
+
+dev() {
+	"$TOOLS/bin/dev" "$@"
+}
+
+# in_stack COMMAND: bash -c in the plugin folder, inside the stack, as root.
+in_stack() {
+	dev shell "$1" </dev/null
+}
+
+# Container paths to repo paths, so file:line is clickable.
+relpaths() {
+	sed -e "s#$PLUGIN/##g"
+}
+
+# report STATUS NAME DETAIL SECONDS
+report() {
+	SUMMARY+=("$(printf '%-4s  %-18s %s (%s s)' "$1" "$2" "$3" "$4")")
+	[ "$1" = FAIL ] && FAILED=1
+	return 0
+}
+
+skip() { # skip NAME REASON
+	SUMMARY+=("$(printf '%-4s  %-18s %s' SKIP "$1" "$2")")
+}
+
+# step NAME LOG COMMAND: run COMMAND in the stack, its output in .check-logs/LOG.
+# Sets STATUS (the exit code) and SECS.
+step() {
+	local start=$SECONDS
+	set +e
+	in_stack "$3" 2>&1 | relpaths >"$LOGS/$2"
+	STATUS=${PIPESTATUS[0]}
+	set -e
+	SECS=$((SECONDS - start))
+}
+
+# --- What changed --------------------------------------------------------------
+
+changed_files() {
+	local base
+	base="$(git merge-base "$BASE" HEAD 2>/dev/null)" || die "can't compare with $BASE (git fetch origin, or --base REF)"
+	{
+		git diff --name-only --diff-filter=d "$base"
+		git ls-files --others --exclude-standard
+	} | sort -u | while IFS= read -r f; do [ -f "$f" ] && echo "$f"; done
+}
+
+# The test classes for the changed PHP files, one per line; "ALL" when a file
+# has no clear test (the plugin file, the bootstrap, fixtures, a class without
+# a test of its own name or its folder's name).
+tests_for() {
+	local f name dir t
+	for f in "$@"; do
+		case "$f" in
+		tests/phpunit/*Test.php)
+			basename "$f" .php
+			;;
+		src/*.php)
+			name="$(basename "$f" .php)"
+			dir="$(basename "$(dirname "$f")")"
+			t=""
+			for cand in "$name" "$dir"; do
+				if [ -n "$(find tests/phpunit -name "${cand}Test.php" -print -quit)" ]; then
+					t="${cand}Test"
+					break
+				fi
+			done
+			echo "${t:-ALL}"
+			;;
+		*) echo ALL ;;
+		esac
+	done | sort -u
+}
+
+# --- Checks --------------------------------------------------------------------
+
+check_phpcs() { # check_phpcs [FILE...]: none means phpcs.xml.dist's files
+	local files="$*" what="all files" n first
+	[ $# -gt 0 ] && what="$# file(s)"
+	step phpcs phpcs.log "vendor/bin/phpcs -q --no-colors --report=emacs $files"
+	n=$(grep -cE '^[^ ]+:[0-9]+:[0-9]+: ' "$LOGS/phpcs.log" || true)
+	if [ "$STATUS" = 0 ]; then
+		report PASS PHPCS "$what" "$SECS"
+	else
+		first="$(grep -m1 -E '^[^ ]+:[0-9]+:[0-9]+: ' "$LOGS/phpcs.log" || tail -n1 "$LOGS/phpcs.log")"
+		report FAIL PHPCS "$what, $n problem(s); first: ${first:0:110}" "$SECS"
+	fi
+}
+
+check_phpstan() { # check_phpstan [FILE...]
+	local files="$*" what="phpstan.neon.dist's paths" n first
+	[ $# -gt 0 ] && what="$# file(s)"
+	step phpstan phpstan.log "vendor/bin/phpstan analyse --memory-limit=1G --no-progress --error-format=raw $files"
+	n=$(grep -cE '^[^ ]+:[0-9]+:' "$LOGS/phpstan.log" || true)
+	if [ "$STATUS" = 0 ]; then
+		report PASS PHPStan "$what" "$SECS"
+	else
+		first="$(grep -m1 -E '^[^ ]+:[0-9]+:' "$LOGS/phpstan.log" || tail -n1 "$LOGS/phpstan.log")"
+		report FAIL PHPStan "$what, $n error(s); first: ${first:0:110}" "$SECS"
+	fi
+}
+
+# check_eslint PATH...: @wordpress/scripts' lint-js with its default config, in
+# the stack as check_e2e runs Playwright. Errors fail, warnings only count.
+# The output is ESLint's default (stylish) format: a file's path on its own
+# line, then "  line:col  error|warning  message  rule" for each problem.
+check_eslint() {
+	local what="$*" errors warnings first
+	[ $# -eq 1 ] || what="$# files"
+	if [ -z "$(git ls-files -co --exclude-standard -- 'assets/js/*.js')" ]; then
+		skip ESLint "no JavaScript yet"
+		return 0
+	fi
+	if ! in_stack 'test -x node_modules/.bin/wp-scripts' >/dev/null 2>&1; then
+		skip ESLint "wp-scripts isn't in this image yet"
+		return 0
+	fi
+	step eslint eslint.log "node_modules/.bin/wp-scripts lint-js $*"
+	errors=$(grep -cE '^ +[0-9]+:[0-9]+ +error ' "$LOGS/eslint.log" || true)
+	warnings=$(grep -cE '^ +[0-9]+:[0-9]+ +warning ' "$LOGS/eslint.log" || true)
+	if [ "$STATUS" = 0 ]; then
+		report PASS ESLint "$what, $warnings warning(s)" "$SECS"
+	else
+		first="$(awk '/^[^ ]/ { file = $0 } /^ +[0-9]+:[0-9]+ +error / { sub(/^ +/, ""); gsub(/  +/, " "); print file ":" $0; exit }' "$LOGS/eslint.log")"
+		first="${first:0:110}"
+		report FAIL ESLint "$what, $errors error(s), $warnings warning(s); first: ${first:-$(tail -n1 "$LOGS/eslint.log")}" "$SECS"
+	fi
+}
+
+# check_phpunit NAME LOG ENV [FILTER] [OPTIONS]
+check_phpunit() {
+	local name=$1 log=$2 env=$3 filter=${4:-} options=${5:-} cmd counts first where
+	cmd="$env vendor/bin/phpunit --colors=never $options"
+	[ -n "$filter" ] && cmd="$cmd --filter '$filter'"
+	step phpunit "$log" "$cmd"
+	counts="$(grep -E '^(OK \(|Tests: |No tests executed)' "$LOGS/$log" | tail -n1 || true)"
+	# The WordPress test suite says so when WP_MULTISITE took.
+	if [[ "$env" == *WP_MULTISITE=1* ]] && ! grep -q 'Running as multisite' "$LOGS/$log"; then
+		report FAIL "$name" "didn't run as multisite" "$SECS"
+		return 0
+	fi
+	if [ "$STATUS" = 0 ]; then
+		report PASS "$name" "${counts:-done}" "$SECS"
+	else
+		first="$(grep -m1 -E '^1\) ' "$LOGS/$log" | cut -c4- || true)"
+		where="$(grep -m1 -E '^tests/[^ ]+:[0-9]+$' "$LOGS/$log" || true)"
+		report FAIL "$name" "${counts:-$(tail -n1 "$LOGS/$log")}; first: ${first:-?} ${where}" "$SECS"
+	fi
+}
+
+# In CI the job log is all the developer and the lead can read: their sandboxes
+# can't download the check-logs artifact, so a red run was resumed without the
+# assertion that failed (factory#328). There the failures are printed after the
+# summary, and a test that passed only on its retry is named in a warning, so
+# it gets a `flaky` issue instead of a red run. Locally: one line per check.
+# awk, not sed | head: a closed pipe under pipefail would end the script here.
+e2e_ci_details() {
+	[ -n "${CI:-}" ] || return 0
+	local log="$LOGS/playwright.log" flaky name
+	flaky="$(awk '/^ *[0-9]+ flaky/ { f = 1; next } /^ *[0-9]+ (passed|failed|skipped|interrupted|did not run)/ { f = 0 } f && /›/ { sub( /^ +/, "" ); print }' "$log" || true)"
+	if [ -n "$flaky" ]; then
+		while IFS= read -r name; do
+			DETAILS+=("::warning title=Flaky e2e test (passed on its retry)::$name")
+		done <<<"$flaky"
+	fi
+	if [ "$STATUS" != 0 ]; then
+		DETAILS+=("--- Playwright failures, from ${log#"$ROOT"/} (first 150 lines) ---" "$(awk '/^ *1\) / { f = 1 } f && n < 150 { print; n++ }' "$log" || true)")
+	fi
+}
+
+# check_e2e [SPEC...]: Playwright in the stack, as the web server user (Chrome's
+# sandbox won't run as root), with Playwright's Chromium and its sandbox on
+# (compose.yaml's seccomp profile lets it make its namespaces).
+check_e2e() {
+	local specs="$*" what="all specs" counts first
+	[ $# -gt 0 ] && what="$*"
+	# shellcheck disable=SC2016 # expands inside the stack
+	if ! in_stack 'test -d "$PLAYWRIGHT_BROWSERS_PATH"' >/dev/null 2>&1; then
+		skip Playwright "this image has no browsers (oldest-supported)"
+		return 0
+	fi
+	# PHPUnit runs as root and can be the first to make these folders; the specs write
+	# there as the web server user, and fail when they can't (performant-cron-manager#346).
+	step playwright playwright.log "rm -rf /tmp/perfcron-e2e && mkdir -p /tmp/perfcron-e2e && chown www-data /tmp/perfcron-e2e &&
+		mkdir -p /var/www/html/wp-content/mu-plugins /var/www/html/wp-content/uploads &&
+		chown -R www-data:www-data /var/www/html/wp-content/mu-plugins /var/www/html/wp-content/uploads &&
+		runuser -u www-data -- env HOME=/tmp/perfcron-e2e WP_ARTIFACTS_PATH=/tmp/perfcron-e2e \
+			WP_BASE_URL=\"\$(runuser -u www-data -- wp option get home)\" PERFACCT_WP_ROOT=/var/www/html PERFCRON_BROWSER_CHANNEL=chromium \
+			node_modules/.bin/playwright test --reporter=list ${CI:+--retries=1} ${E2E_OPTIONS:-} $specs"
+	counts="$(grep -E '^ *[0-9]+ (passed|failed|flaky|skipped)' "$LOGS/playwright.log" | sed 's/^ *//; s/ (.*//' | paste -sd, - | sed 's/,/, /g' || true)"
+	e2e_ci_details
+	if [ "$STATUS" = 0 ]; then
+		report PASS Playwright "$what: ${counts:-done}" "$SECS"
+	else
+		first="$(grep -m1 -E '^ *1\) ' "$LOGS/playwright.log" | sed 's/^ *1) //' || true)"
+		report FAIL Playwright "$what: ${counts:-no result}; first: ${first:-$(tail -n1 "$LOGS/playwright.log")}" "$SECS"
+		# Traces, screenshots and videos for the failures.
+		dev shell "tar -C /tmp/perfcron-e2e -cf - test-results 2>/dev/null" </dev/null | tar -C "$LOGS" -xf - 2>/dev/null || true
+	fi
+}
+
+# SPEC §10's first budget, the part wp profile can measure: a front-end page
+# load makes no more queries with the plugin active than without it. Measured
+# with `wp profile stage` (all stages' queries), twice each way after a warm-up
+# load, taking the lower count. Our plugin is re-activated however it ends.
+# A profile run that crashes, prints no rows or counts 0 queries fails the
+# step: a crash once counted as 0 and passed without measuring.
+# Jetpack's connection package (bundled in WooCommerce) sets an autoloaded
+# flag whenever active_plugins changes, and the next POST (a wp-cron loopback,
+# say) clears it; until then a load reads it from alloptions, afterwards it
+# costs a query. Deactivating always set it just before the inactive count, so
+# the active count was one higher whichever plugin was toggled. It is
+# cleared before each state is measured, as frontend-zero.spec.ts does.
+#
+# Both states are measured with the same Action Scheduler state: its
+# deactivate_plugin hook deletes action_scheduler_migration_status, and until a
+# cron run puts it back, every request makes ~7 more queries (the migration
+# check), which would land on whichever state happened to be cold. So the
+# value the site had is written back after each toggle and at the end. A site
+# that starts without the option would get it from cron partway through the
+# step, so the step first finishes the migration with Action Scheduler's own
+# command, as cron would. If there is still no option (no Action Scheduler),
+# nothing is written. The step never writes a value of its own: it writes back
+# the value the site had, or the one the migration set.
+check_budget() {
+	local line
+	# shellcheck disable=SC2016 # expands inside the stack
+	if ! in_stack 'runuser -u www-data -- wp help profile' >/dev/null 2>&1; then
+		skip Budget "wp profile isn't in this image yet"
+		return 0
+	fi
+	# A front-end load with WooCommerce, Action Scheduler and Query Monitor
+	# needs more than PHP's default 128M. The image's wp is the phar, which
+	# ignores WP_CLI_PHP_ARGS (only WP-CLI's bash launcher reads it), so the
+	# limit goes to php directly.
+	# shellcheck disable=SC2016 # expands inside the stack
+	step budget budget.log 'set -e
+		w() { runuser -u www-data -- wp "$@"; }
+		wbig() { runuser -u www-data -- php -d memory_limit=512M "$(command -v wp)" "$@"; }
+		profile() { wbig profile stage --fields=stage,query_count --format=csv 2>&1; }
+		queries() {
+			local out n first
+			if out=$(profile); then
+				n=$(printf "%s\n" "$out" | awk -F, "NR > 1 && \$2 ~ /^[0-9]+\$/ { s += \$2; r++ } END { if (r) print s }")
+				[ "${n:-0}" -gt 0 ] && { echo "$n"; return 0; }
+			fi
+			first=$(printf "%s\n" "$out" | grep -m1 -iE "allowed memory|fatal" || printf "%s\n" "$out" | grep -m1 -E "^(Error|Warning):" || printf "%s\n" "$out" | grep -m1 . || echo "no output")
+			[ -n "$n" ] && first="0 queries counted"
+			printf "%s\n" "$out" >&2
+			echo "wp profile failed: $first" >&2
+			return 1
+		}
+		lower() { local a b; a=$(queries) || return 1; b=$(queries) || return 1; [ "$a" -le "$b" ] && echo "$a" || echo "$b"; }
+		net=""; [ "$(w eval "echo is_multisite() ? 1 : 0;")" = 1 ] && net=--network
+		as=$(w option get action_scheduler_migration_status 2>/dev/null || true)
+		if [ -z "$as" ] && wbig help action-scheduler migrate >/dev/null 2>&1; then
+			wbig action-scheduler migrate --quiet >/dev/null 2>&1 || true
+			as=$(w option get action_scheduler_migration_status 2>/dev/null || true)
+		fi
+		hold_as() { [ -z "$as" ] || w option update action_scheduler_migration_status "$as" --quiet; }
+		flag() { w transient delete jetpack_connection_active_plugins_refresh --quiet >/dev/null 2>&1 || true; }
+		trap "w plugin activate performant-accounting-sync-for-woocommerce $net --quiet; hold_as" EXIT
+		flag
+		queries >/dev/null || exit 1
+		on=$(lower) || exit 1
+		w plugin deactivate performant-accounting-sync-for-woocommerce $net --quiet
+		hold_as
+		flag
+		queries >/dev/null || exit 1
+		off=$(lower) || exit 1
+		echo "front-end queries: active $on, inactive $off"
+		[ "$on" -le "$off" ]'
+	line="$(grep -m1 -E '^(front-end queries|wp profile failed):' "$LOGS/budget.log" || tail -n1 "$LOGS/budget.log")"
+	if [ "$STATUS" = 0 ]; then
+		report PASS Budget "+0 queries on a front-end load (${line#front-end queries: })" "$SECS"
+	elif [[ "$line" == "wp profile failed:"* ]]; then
+		report FAIL Budget "\"${line:0:120}\"" "$SECS"
+	else
+		report FAIL Budget "SPEC §10, front-end +0 queries: ${line}" "$SECS"
+	fi
+}
+
+# Plugin Check on the distributable, as CI's plugin-check job runs it
+# (wordpress/plugin-check-action): the repo minus .distignore, active in place
+# of the dev copy, with Plugin Check's CLI. Errors fail, warnings only count.
+# The dev copy is re-activated however it ends.
+check_plugin_check() {
+	local line
+	if ! in_stack 'test -d /var/www/html/wp-content/plugins/plugin-check' >/dev/null 2>&1; then
+		skip "Plugin Check" "not in this image yet"
+		return 0
+	fi
+	# shellcheck disable=SC2016 # expands inside the stack
+	step plugin-check plugin-check.log 'set -e
+		w() { runuser -u www-data -- wp "$@"; }
+		P=/var/www/html/wp-content/plugins
+		D=$P/performant-accounting-sync-for-woocommerce-dist
+		net=""; [ "$(w eval "echo is_multisite() ? 1 : 0;")" = 1 ] && net=--network
+		rm -rf "$D" && mkdir -p "$D"
+		tar -cf - --exclude-from=.distignore . | tar -C "$D" -xf -
+		chown -R www-data:www-data "$D"
+		trap "w plugin deactivate plugin-check performant-accounting-sync-for-woocommerce-dist $net --quiet 2>/dev/null; rm -rf $D; w plugin activate performant-accounting-sync-for-woocommerce $net --quiet" EXIT
+		w plugin deactivate performant-accounting-sync-for-woocommerce $net --quiet
+		w plugin activate plugin-check performant-accounting-sync-for-woocommerce-dist $net --quiet
+		w plugin check performant-accounting-sync-for-woocommerce-dist --slug=performant-accounting-sync-for-woocommerce --format=json --require=$P/plugin-check/cli.php > /tmp/perfcron-plugin-check.txt || true
+		node .github/scripts/plugin-check.mjs /tmp/perfcron-plugin-check.txt'
+	line="$(grep -m1 '^plugin check:' "$LOGS/plugin-check.log" || tail -n1 "$LOGS/plugin-check.log")"
+	line="${line#plugin check: }"
+	if [ "$STATUS" = 0 ]; then
+		report PASS "Plugin Check" "$line" "$SECS"
+	else
+		report FAIL "Plugin Check" "$line" "$SECS"
+	fi
+}
+
+debug_log_size() {
+	in_stack "stat -c %s $DEBUG_LOG 2>/dev/null || echo 0" | tr -dc 0-9
+}
+
+# The debug.log lines written since OFFSET (all of it if a test emptied it),
+# through the rule CI uses (.github/scripts/debug-log.mjs).
+check_debug_log() {
+	local offset=$1 n first
+	step debug-log debug-log.log "f=$DEBUG_LOG; touch \$f; size=\$(stat -c %s \$f); from=$offset; [ \$size -ge \$from ] || from=0;
+		tail -c +\$((from + 1)) \$f > /tmp/perfcron-debug-new.log;
+		node --input-type=module -e \"
+			import { readFileSync } from 'node:fs';
+			import { problems } from './.github/scripts/debug-log.mjs';
+			const found = problems( readFileSync( '/tmp/perfcron-debug-new.log', 'utf8' ) );
+			found.forEach( ( l ) => console.log( l ) );
+			console.log( found.length + ' problem(s)' );
+			process.exit( found.length ? 1 : 0 );\""
+	n="$(tail -n1 "$LOGS/debug-log.log")"
+	if [ "$STATUS" = 0 ]; then
+		report PASS debug.log "clean" "$SECS"
+	else
+		first="$(head -n1 "$LOGS/debug-log.log")"
+		report FAIL debug.log "$n; first: ${first:0:120}" "$SECS"
+	fi
+}
+
+# --gate: the specs this change adds or edits, and no others. The whole suite is
+# the nightly's (dev-nightly.yml) and the release gate's.
+check_e2e_changed() {
+	local -a specs
+	mapfile -t specs < <(changed_files | grep -E '^tests/e2e/.*\.spec\.ts$' || true)
+	if [ ${#specs[@]} -gt 0 ]; then
+		check_e2e "${specs[@]}"
+	else
+		skip Playwright "no spec changed against $BASE; the whole suite runs nightly"
+	fi
+}
+
+# --baselines: every spec that compares a screenshot, writing the images that
+# don't match. The stack's Playwright runs as www-data, so the folders are opened
+# to it first. Then the same specs, writing nothing.
+check_baselines() {
+	local -a specs
+	mapfile -t specs < <(grep -lE 'toHaveScreenshot|toMatchSnapshot' tests/e2e/*.spec.ts tests/e2e/org/*.spec.ts 2>/dev/null || true)
+	[ ${#specs[@]} -gt 0 ] || die "no spec compares a screenshot"
+	chmod a+rwx tests/e2e tests/e2e/org
+	find tests/e2e -path '*-snapshots*' -exec chmod a+rwX {} +
+	E2E_OPTIONS="--update-snapshots=changed" check_e2e "${specs[@]}"
+	if [ "$FAILED" = 0 ]; then check_e2e "${specs[@]}"; fi
+}
+
+# --- Run -------------------------------------------------------------------------
+
+main() {
+	local start=$SECONDS offset
+	command -v docker >/dev/null || die "Docker isn't installed"
+	if ! dev shell true </dev/null >/dev/null 2>&1; then
+		echo "The stack isn't running: bin/dev up first."
+		dev up
+	fi
+	rm -rf "$LOGS"
+	mkdir -p "$LOGS"
+	offset="$(debug_log_size)"
+
+	if [ "$MODE" = baselines ]; then
+		check_baselines
+	elif [ "$MODE" = full ] || [ "$MODE" = gate ]; then
+		check_phpcs
+		check_phpstan
+		check_eslint assets/js/
+		check_phpunit "PHPUnit" phpunit.log ""
+		check_phpunit "PHPUnit multisite" phpunit-multisite.log "WP_MULTISITE=1"
+		check_budget
+		check_plugin_check
+		if [ "$MODE" = gate ]; then check_e2e_changed; else check_e2e; fi
+	else
+		local -a changed php lintable analysable js classes specs
+		mapfile -t changed < <(changed_files)
+		printf '%s\n' "${changed[@]}" >"$LOGS/changed-files.txt"
+		mapfile -t php < <(printf '%s\n' "${changed[@]}" | grep -E '\.php$' || true)
+		# PHPCS's and PHPStan's own file lists (phpcs.xml.dist, phpstan.neon.dist).
+		mapfile -t lintable < <(printf '%s\n' "${php[@]}" | grep -E '^(performant-accounting-sync-for-woocommerce\.php|uninstall\.php|src/|tests/phpunit/)' || true)
+		mapfile -t analysable < <(printf '%s\n' "${php[@]}" | grep -E '^(performant-accounting-sync-for-woocommerce\.php|uninstall\.php|src/)' || true)
+
+		if [ ${#lintable[@]} -gt 0 ]; then check_phpcs "${lintable[@]}"; else skip PHPCS "no changed PHP files"; fi
+		if [ ${#analysable[@]} -gt 0 ]; then check_phpstan "${analysable[@]}"; else skip PHPStan "no changed files in its paths"; fi
+		mapfile -t js < <(printf '%s\n' "${changed[@]}" | grep -E '^assets/js/.*\.js$' || true)
+		if [ ${#js[@]} -gt 0 ]; then check_eslint "${js[@]}"; else skip ESLint "no changed JS files"; fi
+
+		if [ ${#php[@]} -eq 0 ]; then
+			skip PHPUnit "no changed PHP files"
+		else
+			mapfile -t classes < <(tests_for "${php[@]}")
+			if grep -qx ALL <<<"$(printf '%s\n' "${classes[@]}")"; then
+				check_phpunit "PHPUnit (all)" phpunit.log ""
+			else
+				check_phpunit "PHPUnit (${#classes[@]} class)" phpunit.log "" "(^|\\\\)($(
+					IFS='|'
+					echo "${classes[*]}"
+				))::"
+			fi
+		fi
+
+		mapfile -t specs < <(printf '%s\n' "${changed[@]}" | grep -E '^tests/e2e/.*\.spec\.ts$' || true)
+		if [ ${#specs[@]} -gt 0 ]; then
+			check_e2e "${specs[0]}"
+		elif grep -qE '^(assets/|src/Admin/|tests/e2e/)' <<<"$(printf '%s\n' "${changed[@]}")"; then
+			check_e2e "$UI_SPEC"
+		else
+			skip Playwright "no admin UI files changed"
+		fi
+	fi
+
+	check_debug_log "$offset"
+
+	echo "bin/check --$MODE: $([ "$FAILED" = 0 ] && echo PASS || echo FAIL) in $((SECONDS - start)) s (logs: ${LOGS#"$ROOT"/}/)"
+	printf '%s\n' "${SUMMARY[@]}"
+	[ ${#DETAILS[@]} -eq 0 ] || printf '%s\n' "${DETAILS[@]}"
+	exit "$FAILED"
+}
+
+main

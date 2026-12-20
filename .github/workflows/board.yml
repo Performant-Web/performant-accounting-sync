@@ -1,0 +1,45 @@
+name: board
+
+# Adds every new issue and pull request to the org's single "Performant"
+# project board (factory DECISIONS.md row 35). Uses the org variable
+# PROJECT_URL and the org secret ADD_TO_PROJECT_TOKEN. Skips quietly until
+# both exist, and skips Dependabot (its runs get no secrets). Community
+# issues and PRs get `triage` instead (triage.yml, factory#259), and the team
+# adds them to the board once it has read them.
+
+on:
+  issues:
+    types: [opened, transferred, reopened]
+  pull_request:
+    types: [opened, reopened]
+
+permissions: {}
+
+jobs:
+  add-to-board:
+    if: >-
+      github.actor != 'dependabot[bot]' && (
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association || github.event.pull_request.author_association)
+        || contains(fromJSON('["performant-agent[bot]","github-actions[bot]"]'), github.event.issue.user.login || github.event.pull_request.user.login)
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check configuration
+        id: cfg
+        env:
+          PROJECT_URL: ${{ vars.PROJECT_URL }}
+          HAS_TOKEN: ${{ secrets.ADD_TO_PROJECT_TOKEN != '' }}
+        run: |
+          if [ -n "$PROJECT_URL" ] && [ "$HAS_TOKEN" = "true" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::PROJECT_URL or ADD_TO_PROJECT_TOKEN not set yet; skipping."
+          fi
+
+      - name: Add to the Performant board
+        if: steps.cfg.outputs.ready == 'true'
+        uses: actions/add-to-project@f2c1f1fa649a891be84948ea89b5dfba1526ef05 # v2.0.1
+        with:
+          project-url: ${{ vars.PROJECT_URL }}
+          github-token: ${{ secrets.ADD_TO_PROJECT_TOKEN }}
