@@ -16,7 +16,7 @@
 		"@playwright/test": "^1.65.2",
 		"@wordpress/e2e-test-utils-playwright": "^3.4.0",
 		"@wordpress/env": "^12.3.0",
-		"@wordpress/scripts": "^37.3.0"
+		"@wordpress/scripts": "^38.0.1"
 	},
 	"overrides": {
 		"ws@>=8.0.0 <8.23.0": "^8.23.2",
