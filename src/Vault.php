@@ -70,6 +70,20 @@ final class Vault {
 	}
 
 	/**
+	 * Are tokens stored (without decrypting)?
+	 */
+	public static function has_tokens(): bool {
+		return false !== get_option( self::TOKENS, false );
+	}
+
+	/**
+	 * Delete the tokens only.
+	 */
+	public static function delete_tokens(): void {
+		delete_option( self::TOKENS );
+	}
+
+	/**
 	 * Delete both options.
 	 */
 	public static function forget(): void {
