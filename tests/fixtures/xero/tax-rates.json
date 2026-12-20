@@ -1,0 +1,10 @@
+{
+	"code": 200,
+	"headers": { "Content-Type": "application/json" },
+	"body": {"Status":"OK","TaxRates":[
+		{"Name":"HST on Sales","TaxType":"OUTPUT","Status":"ACTIVE","EffectiveRate":13.0},
+		{"Name":"No Tax","TaxType":"NONE","Status":"ACTIVE","EffectiveRate":0.0},
+		{"Name":"Exempt Sales","TaxType":"EXEMPTOUTPUT","Status":"ACTIVE","EffectiveRate":0.0},
+		{"Name":"Old GST","TaxType":"TAX001","Status":"DELETED","EffectiveRate":5.0}
+	]}
+}
