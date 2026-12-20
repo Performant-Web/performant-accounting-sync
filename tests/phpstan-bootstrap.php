@@ -32,5 +32,54 @@ if ( ! class_exists( 'WC_Order_Item' ) ) {
 			return array();
 		}
 	}
+
+	class WC_Tax {
+		/**
+		 * One tax rate row.
+		 *
+		 * @param int $rate_id Rate id.
+		 * @return array<string, string>|null
+		 */
+		public static function _get_tax_rate( $rate_id ) {
+			return null;
+		}
+	}
 	// phpcs:enable
+}
+
+if ( ! function_exists( 'wc_get_orders' ) ) {
+	/**
+	 * Orders, or a paginated result.
+	 *
+	 * @param array<string, mixed> $args Query.
+	 * @return WC_Abstract_Order[]|object{total:int}
+	 */
+	function wc_get_orders( $args ) {
+		return array();
+	}
+
+	/**
+	 * Schedule one Action Scheduler action.
+	 *
+	 * @param int                  $timestamp When.
+	 * @param string               $hook      Hook.
+	 * @param array<mixed>         $args      Args.
+	 * @param string               $group     Group.
+	 * @return int
+	 */
+	function as_schedule_single_action( $timestamp, $hook, $args = array(), $group = '' ) {
+		return 0;
+	}
+
+	/**
+	 * Is an action pending?
+	 *
+	 * @param string      $hook  Hook.
+	 * @param array<mixed>|null $args  Args.
+	 * @param string      $group Group.
+	 * @return bool
+	 */
+	function as_has_scheduled_action( $hook, $args = null, $group = '' ) {
+		return false;
+	}
 }

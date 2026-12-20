@@ -82,6 +82,27 @@ final class Settings {
 	}
 
 	/**
+	 * The backfill window (SPEC §8): from the later of the start date and 30 days ago, 00:00 site time, until now.
+	 *
+	 * @return array{from:string,to:string} UTC Y-m-d H:i:s.
+	 */
+	public static function backfill_window(): array {
+		$tz    = wp_timezone();
+		$now   = Core\Clock::now();
+		$floor = ( new \DateTimeImmutable( '@' . $now ) )->setTimezone( $tz )->modify( '-30 days' )->setTime( 0, 0 );
+		$from  = $floor;
+		$start = (string) self::get()['start_date'];
+		if ( '' !== $start ) {
+			$date = \DateTimeImmutable::createFromFormat( '!Y-m-d', $start, $tz );
+			$from = ( $date && $date > $floor ) ? $date : $floor;
+		}
+		return array(
+			'from' => Core\Clock::mysql( $from->getTimestamp() ),
+			'to'   => Core\Clock::mysql( $now ),
+		);
+	}
+
+	/**
 	 * Is syncing switched on?
 	 */
 	public static function sync_on(): bool {

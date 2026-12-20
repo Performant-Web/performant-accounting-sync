@@ -1,0 +1,81 @@
+<?php
+/**
+ * The job runner the three jobs share (CORE C5), on Action Scheduler.
+ *
+ * @package Performant\AccountingSync
+ */
+
+namespace Performant\AccountingSync\Jobs;
+
+use Performant\AccountingSync\Core\Clock;
+use Performant\AccountingSync\Settings;
+
+/**
+ * Schedules actions in the perfacct group and keeps each job's progress in perfacct_state['jobs'].
+ * WooCommerce (a required plugin) always loads Action Scheduler, so there is no WP-Cron fallback.
+ */
+final class Runner {
+
+	public const GROUP = 'perfacct';
+
+	/**
+	 * Schedule one action unless one is pending.
+	 *
+	 * @param string $hook  Action hook.
+	 * @param int    $delay Seconds from now.
+	 */
+	public static function schedule( string $hook, int $delay ): void {
+		if ( self::pending( $hook ) ) {
+			return;
+		}
+		as_schedule_single_action( Clock::now() + $delay, $hook, array(), self::GROUP );
+	}
+
+	/**
+	 * Is an action for the hook pending?
+	 *
+	 * @param string $hook Action hook.
+	 */
+	public static function pending( string $hook ): bool {
+		return (bool) as_has_scheduled_action( $hook, null, self::GROUP );
+	}
+
+	/**
+	 * A job's stored progress; empty when it has none.
+	 *
+	 * @param string $job Job name, e.g. scan.
+	 * @return array<string, mixed>
+	 */
+	public static function progress( string $job ): array {
+		$jobs = Settings::state()['jobs'] ?? array();
+		$p    = is_array( $jobs ) ? ( $jobs[ $job ] ?? array() ) : array();
+		return is_array( $p ) ? $p : array();
+	}
+
+	/**
+	 * Store a job's progress; null removes it.
+	 *
+	 * @param string                    $job Job name.
+	 * @param array<string, mixed>|null $p   Progress.
+	 */
+	public static function set_progress( string $job, ?array $p ): void {
+		$jobs = Settings::state()['jobs'] ?? array();
+		$jobs = is_array( $jobs ) ? $jobs : array();
+		if ( null === $p ) {
+			unset( $jobs[ $job ] );
+		} else {
+			$jobs[ $job ] = $p;
+		}
+		Settings::update_state( array( 'jobs' => $jobs ) );
+	}
+
+	/**
+	 * Have the seconds passed since the batch started?
+	 *
+	 * @param int $started Unix time the batch started.
+	 * @param int $seconds Budget.
+	 */
+	public static function out_of_time( int $started, int $seconds ): bool {
+		return Clock::now() - $started >= $seconds;
+	}
+}
