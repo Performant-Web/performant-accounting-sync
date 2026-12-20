@@ -1,0 +1,12 @@
+{
+	"code": 400,
+	"headers": { "Content-Type": "application/json" },
+	"body": {
+		"ErrorNumber": 10,
+		"Type": "ValidationException",
+		"Message": "A validation exception occurred",
+		"Elements": [
+			{ "ValidationErrors": [ { "Message": "The lab says this is not valid" } ] }
+		]
+	}
+}

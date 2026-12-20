@@ -1,0 +1,11 @@
+{
+	"code": 200,
+	"headers": { "Content-Type": "application/json" },
+	"body": {"Status":"OK","Accounts":[
+		{"AccountID":"a0000000-0000-4000-8000-000000000200","Code":"200","Name":"Sales","Type":"REVENUE","Status":"ACTIVE"},
+		{"AccountID":"a0000000-0000-4000-8000-000000000260","Code":"260","Name":"Other Revenue","Type":"REVENUE","Status":"ACTIVE"},
+		{"AccountID":"a0000000-0000-4000-8000-000000000400","Code":"400","Name":"Advertising","Type":"EXPENSE","Status":"ACTIVE"},
+		{"AccountID":"a0000000-0000-4000-8000-000000000210","Code":"210","Name":"Old Sales","Type":"REVENUE","Status":"ARCHIVED"},
+		{"AccountID":"a0000000-0000-4000-8000-0000000000b1","Name":"Lab Bank","Type":"BANK","Status":"ACTIVE","BankAccountNumber":"000000"}
+	]}
+}

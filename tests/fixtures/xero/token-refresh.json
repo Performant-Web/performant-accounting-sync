@@ -1,0 +1,12 @@
+{
+	"code": 200,
+	"headers": { "Content-Type": "application/json" },
+	"body": {
+		"id_token": "lab-id-token-refresh",
+		"access_token": "lab-access-{n}",
+		"expires_in": 1800,
+		"token_type": "Bearer",
+		"refresh_token": "lab-refresh-{n}",
+		"scope": "openid profile email offline_access accounting.transactions accounting.contacts accounting.settings.read"
+	}
+}
