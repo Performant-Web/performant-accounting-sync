@@ -1,0 +1,355 @@
+#!/usr/bin/env bash
+# bin/dev: the Accounting Sync dev stack (factory#292, step 2). One command each
+# for up, down, reset, a shell, WP-CLI and the logs, on the versions in
+# .dev.env. Docker only: no wp-env, no Composer or npm install, no network
+# beyond pulling the images.
+#
+#   bin/dev up [--issue N] [KEY=VALUE ...]   start, install WordPress, activate
+#                                            the plugin, print the URL
+#   bin/dev down                             stop and remove the stack
+#   bin/dev reset                            down, then up with the same settings
+#   bin/dev shell [command ...]              a shell (or one command) in the
+#                                            plugin folder, inside the stack
+#   bin/dev wp <args>                        WP-CLI as the web server user
+#   bin/dev logs [--stack]                   follow wp-content/debug.log
+#                                            (--stack: the containers' output)
+#   bin/dev config [--issue N] [KEY=VALUE ...]  print the settings up would use
+#
+# Settings, later ones winning: .dev.env, your environment, the "env:" line
+# of issue N (bin/dev up --issue N; needs gh), then KEY=VALUE arguments. Only
+# the keys in .dev.env are read, and values are plain words, so an issue body
+# can't run anything. "up" saves what it used in .dev.state for the other
+# commands.
+#
+# Trusted tools (factory#301, the agent's tool server): TOOLS is where this
+# script lives, with compose.yaml, docker/dev/ and .dev.env; ROOT is the
+# plugin code the stack mounts. Both are this checkout unless DEV_ROOT names
+# another one. The agent's tool server runs a root-owned copy of main's
+# bin/, compose.yaml and docker/dev/ with DEV_ROOT=<the agent's checkout>, so
+# nothing the agent edits decides what docker runs. DEV_STATE moves .dev.state.
+set -euo pipefail
+
+TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="${DEV_ROOT:-$TOOLS}"
+ROOT="$(cd "$ROOT" && pwd)"
+cd "$ROOT"
+
+KEYS="DEV_IMAGE_TAG DB_IMAGE WP_PORT WOOCOMMERCE MULTISITE QUERY_MONITOR"
+STATE="${DEV_STATE:-$ROOT/.dev.state}"
+REPO=Performant-Web/performant-accounting-sync
+PLUGIN=/var/www/html/wp-content/plugins/performant-accounting-sync-for-woocommerce
+
+die() {
+	echo "bin/dev: $*" >&2
+	exit 1
+}
+
+usage() {
+	sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+}
+
+is_key() {
+	case " $KEYS " in *" $1 "*) return 0 ;; esac
+	return 1
+}
+
+# set_setting KEY VALUE: a known key and a plain value, or stop.
+set_setting() {
+	is_key "$1" || die "unknown setting '$1' (known: $KEYS)"
+	[[ "$2" =~ ^[A-Za-z0-9._:/@-]+$ ]] || die "'$2' isn't a plain value for $1"
+	printf -v "$1" '%s' "$2"
+	export "${1?}"
+}
+
+# load_file FILE [keep-env]: KEY=VALUE lines; with keep-env, a key already
+# set in the environment wins.
+load_file() {
+	local file=$1 keep=${2:-} line key
+	[ -f "$file" ] || return 0
+	while IFS= read -r line || [ -n "$line" ]; do
+		line="${line%%#*}"
+		line="${line#"${line%%[![:space:]]*}"}"
+		line="${line%"${line##*[![:space:]]}"}"
+		[ -n "$line" ] || continue
+		[[ "$line" == *=* ]] || die "$file: '$line' isn't KEY=VALUE"
+		key="${line%%=*}"
+		is_key "$key" || die "$file: unknown setting '$key'"
+		if [ -n "$keep" ] && [ -n "${!key:-}" ]; then
+			continue
+		fi
+		set_setting "$key" "${line#*=}"
+	done <"$file"
+}
+
+# from_pairs "KEY=VALUE KEY=VALUE": split on spaces, never expanded.
+from_pairs() {
+	local pair
+	local -a pairs
+	read -r -a pairs <<<"$1"
+	for pair in "${pairs[@]}"; do
+		[[ "$pair" == *=* ]] || die "'$pair' isn't KEY=VALUE"
+		set_setting "${pair%%=*}" "${pair#*=}"
+	done
+}
+
+# from_issue N: the first line of the issue body that starts with "env:".
+from_issue() {
+	[[ "$1" =~ ^[0-9]+$ ]] || die "--issue needs an issue number"
+	local body line
+	# REST, not gh issue view: GraphQL is blocked in Claude cloud sessions.
+	if ! command -v gh >/dev/null || ! body="$(gh api "repos/$REPO/issues/$1" --jq .body 2>/dev/null)"; then
+		echo "Couldn't read issue #$1 (gh api), so the defaults apply."
+		return 0
+	fi
+	body="${body//\`/}"
+	body="${body//$'\r'/}"
+	line="$(grep -m1 -iE '^[[:space:]]*env:' <<<"$body" || true)"
+	if [ -z "$line" ]; then
+		echo "Issue #$1 has no env: line, so the defaults apply."
+		return 0
+	fi
+	line="${line#*:}"
+	echo "Issue #$1:${line}"
+	from_pairs "$line"
+}
+
+# settings [--issue N] [KEY=VALUE ...]: resolve every key, in order.
+settings() {
+	load_file "$TOOLS/.dev.env" keep-env
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--issue)
+			[ $# -ge 2 ] || die "--issue needs an issue number"
+			from_issue "$2"
+			shift 2
+			;;
+		--issue=*)
+			from_issue "${1#*=}"
+			shift
+			;;
+		*=*)
+			from_pairs "$1"
+			shift
+			;;
+		*) die "unexpected '$1' (bin/dev help)" ;;
+		esac
+	done
+	local k
+	for k in $KEYS; do
+		[ -n "${!k:-}" ] || die "$k has no value (.dev.env sets every key)"
+	done
+	local s
+	for s in WOOCOMMERCE MULTISITE QUERY_MONITOR; do
+		case "${!s}" in on | off) ;; *) die "$s is on or off" ;; esac
+	done
+	# WordPress multisite doesn't accept a port in the site address.
+	if [ "$MULTISITE" = on ] && [ "$WP_PORT" != 80 ]; then
+		die "MULTISITE=on needs WP_PORT=80 (multisite doesn't allow a port in the URL)"
+	fi
+}
+
+save_state() {
+	local k
+	{
+		echo "# Written by bin/dev up; read by the other commands."
+		for k in $KEYS; do echo "$k=${!k}"; done
+	} >"$STATE"
+}
+
+# The settings of the running stack, for every command but up.
+current() {
+	load_file "$TOOLS/.dev.env"
+	load_file "$STATE"
+}
+
+# The image for DEV_IMAGE_TAG: a setup's pin from docker/dev/pins.env
+# (<tag>@sha256:<digest>), or the tag itself when it isn't a setup.
+image_ref() {
+	local pin
+	pin="$(awk -F= -v k="$DEV_IMAGE_TAG" '$1 == k { print $2; exit }' "$TOOLS/docker/dev/pins.env" 2>/dev/null)"
+	if [ -n "$pin" ]; then
+		[[ "$pin" =~ ^[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$ ]] || die "docker/dev/pins.env: '$pin' isn't <tag>@sha256:<digest>"
+		echo "$pin"
+	else
+		echo "$DEV_IMAGE_TAG"
+	fi
+}
+
+dc() {
+	# The repo's .env never feeds compose: only the variables set here.
+	DEV_IMAGE_REF="$(image_ref)" DEV_TOOLS="$TOOLS" \
+		docker compose --project-directory "$ROOT" -f "$TOOLS/compose.yaml" --env-file /dev/null "$@"
+}
+
+# A TTY only when there is one, so scripts and CI work too.
+tty_flag() {
+	if [ -t 0 ] && [ -t 1 ]; then echo ""; else echo "-T"; fi
+}
+
+wpcli() {
+	# shellcheck disable=SC2046
+	dc exec $(tty_flag) -u www-data wp wp "$@"
+}
+
+# in_wp: run a bash script from stdin inside the wp container, as root.
+in_wp() {
+	dc exec -T wp bash -s
+}
+
+url() {
+	echo "http://localhost:${WP_PORT}"
+}
+
+prepare_tools() {
+	# vendor/ for this checkout's composer.lock (factory#534). The same lock as
+	# the image's: copied from the image, with the autoloader pointed at this
+	# checkout's tests (offline). A different lock (a PR that adds or bumps a
+	# Composer package): composer install from it, which needs packagist and
+	# GitHub. Done again only when composer.lock changes.
+	in_wp <<SH
+set -eu
+cd $PLUGIN
+want=\$(sha256sum composer.lock | cut -c1-16)
+if [ "\$(cat vendor/.perfacct-lock 2>/dev/null)" != "\$want" ]; then
+	find vendor -mindepth 1 -delete
+	if cmp -s composer.lock /opt/perfcron/composer.lock; then
+		cp -a /opt/perfcron/vendor/. vendor/
+		COMPOSER_ALLOW_SUPERUSER=1 composer dump-autoload --quiet
+	else
+		echo "composer.lock differs from the image's: installing it (factory#534)." >&2
+		if ! COMPOSER_ALLOW_SUPERUSER=1 composer install --no-interaction --no-progress --prefer-dist --quiet; then
+			find vendor -mindepth 1 -delete
+			echo "composer install failed: this composer.lock needs packagist.org and github.com, which this stack can't reach. On a runner, bring the stack up before the network is cut (factory#534)." >&2
+			exit 1
+		fi
+	fi
+	echo "\$want" > vendor/.perfacct-lock
+fi
+# node_modules/: links to the image's packages (Playwright and the e2e
+# utilities); Node follows them to /opt/perfcron/node_modules.
+if [ "\$(readlink node_modules/@playwright 2>/dev/null)" != /opt/perfcron/node_modules/@playwright ]; then
+	find node_modules -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+	for p in /opt/perfcron/node_modules/* /opt/perfcron/node_modules/.bin; do ln -s "\$p" node_modules/; done
+fi
+# Apache answers on WP_PORT inside the stack too, so the site's own address
+# (http://localhost:$WP_PORT) works from in here, for Playwright.
+if [ "$WP_PORT" != 80 ] && [ ! -f /etc/apache2/conf-enabled/perfacct-port.conf ]; then
+	printf 'Listen %s\n<VirtualHost *:%s>\n\tDocumentRoot /var/www/html\n</VirtualHost>\n' "$WP_PORT" "$WP_PORT" > /etc/apache2/conf-enabled/perfacct-port.conf
+	apache2ctl -k graceful
+fi
+SH
+	# The WordPress test suite: its own database, on the stack's WordPress, so
+	# the plugin is inside WP_PLUGIN_DIR as on a real site (owner detection
+	# depends on it).
+	# mariadb images have the mariadb client (11.x dropped the mysql name), mysql images the mysql one.
+	dc exec -T db sh -c 'client=$(command -v mariadb || command -v mysql) && "$client" -uroot -proot -e "CREATE DATABASE IF NOT EXISTS wordpress_test; GRANT ALL ON wordpress_test.* TO '"'wordpress'@'%'"';"'
+	in_wp <<'SH'
+set -eu
+cd "$WP_TESTS_DIR"
+sed -e "s/youremptytestdbnamehere/wordpress_test/" \
+	-e "s/yourusernamehere/wordpress/" \
+	-e "s/yourpasswordhere/wordpress/" \
+	-e "s/'localhost'/'db'/" \
+	-e "s#dirname( __FILE__ ) . '/src/'#'/var/www/html/'#" \
+	wp-tests-config-sample.php > wp-tests-config.php
+SH
+}
+
+install_site() {
+	local u
+	u="$(url)"
+	if ! wpcli core is-installed >/dev/null 2>&1; then
+		if [ "$MULTISITE" = on ]; then
+			wpcli core multisite-install --url="$u" --title="Accounting Sync dev" --admin_user=admin --admin_password=password --admin_email=admin@example.com --skip-email >/dev/null
+		else
+			wpcli core install --url="$u" --title="Accounting Sync dev" --admin_user=admin --admin_password=password --admin_email=admin@example.com --skip-email >/dev/null
+		fi
+	fi
+	local network=()
+	[ "$MULTISITE" = on ] && network=(--network)
+	if [ "$WOOCOMMERCE" = on ]; then
+		wpcli plugin install woocommerce --activate "${network[@]}" >/dev/null || die "couldn't install WooCommerce (it needs downloads.wordpress.org)"
+	fi
+	if wpcli plugin is-installed action-scheduler >/dev/null 2>&1; then
+		wpcli plugin activate action-scheduler "${network[@]}" >/dev/null
+	fi
+	wpcli plugin activate performant-accounting-sync-for-woocommerce "${network[@]}" >/dev/null
+	# Query Monitor: in the image, for people looking at the dev site.
+	if wpcli plugin is-installed query-monitor >/dev/null 2>&1; then
+		if [ "$QUERY_MONITOR" = on ]; then
+			wpcli plugin activate query-monitor "${network[@]}" >/dev/null
+		elif wpcli plugin is-active query-monitor "${network[@]}" >/dev/null 2>&1; then
+			wpcli plugin deactivate query-monitor "${network[@]}" >/dev/null
+		fi
+	fi
+}
+
+wait_for() { # wait_for SECONDS DESCRIPTION COMMAND...
+	local limit=$1 what=$2 i
+	shift 2
+	for ((i = 0; i < limit * 2; i++)); do
+		"$@" >/dev/null 2>&1 && return 0
+		sleep 0.5
+	done
+	die "$what didn't happen within ${limit} s (bin/dev logs --stack)"
+}
+
+cmd_up() {
+	local start=$SECONDS
+	settings "$@"
+	command -v docker >/dev/null || die "Docker isn't installed"
+	save_state
+	echo "Starting: cm-dev:$(image_ref), ${DB_IMAGE}, WooCommerce ${WOOCOMMERCE}, multisite ${MULTISITE}, Query Monitor ${QUERY_MONITOR}"
+	dc up -d --wait --quiet-pull
+	# The image's entrypoint copies WordPress into place as it starts.
+	wait_for 60 "WordPress's files" dc exec -T wp test -f /var/www/html/wp-config.php
+	prepare_tools
+	install_site
+	wait_for 30 "the site answering" curl -fsS -o /dev/null "$(url)/"
+	echo "Ready in $((SECONDS - start)) s: $(url)  (admin / password)  WordPress $(dc exec -T wp cat /opt/perfcron/wp-version)"
+}
+
+cmd_down() {
+	dc down --remove-orphans
+}
+
+cmd_shell() {
+	if [ $# -gt 0 ]; then
+		# shellcheck disable=SC2046
+		dc exec $(tty_flag) -w "$PLUGIN" wp bash -c "$*"
+	else
+		dc exec -w "$PLUGIN" wp bash
+	fi
+}
+
+cmd_logs() {
+	if [ "${1:-}" = --stack ]; then
+		dc logs -f
+	else
+		dc exec wp bash -c 'touch wp-content/debug.log && chown www-data:www-data wp-content/debug.log && tail -n 50 -F wp-content/debug.log'
+	fi
+}
+
+cmd_config() {
+	settings "$@"
+	local k
+	for k in $KEYS; do echo "$k=${!k}"; done
+}
+
+main() {
+	local cmd=${1:-help}
+	[ $# -gt 0 ] && shift
+	case "$cmd" in
+	up) cmd_up "$@" ;;
+	down) current && cmd_down ;;
+	reset) current && cmd_down && cmd_up ;;
+	shell) current && cmd_shell "$@" ;;
+	wp) current && wpcli "$@" ;;
+	logs) current && cmd_logs "$@" ;;
+	config) cmd_config "$@" ;;
+	help | -h | --help) usage ;;
+	*) die "unknown command '$cmd' (bin/dev help)" ;;
+	esac
+}
+
+main "$@"

@@ -1,0 +1,43 @@
+# Files left out of the wordpress.org build (used by CI's Plugin Check job and, later, the release job).
+.git
+.github
+.gitignore
+.distignore
+.wp-env.json
+.wp-env.override.json
+.phpunit.result.cache
+.phpunit.cache
+node_modules
+vendor
+tests
+artifacts
+.wordpress-org
+dist
+playwright-report
+test-results
+composer.json
+composer.lock
+package.json
+package-lock.json
+phpcs.xml.dist
+phpstan.neon.dist
+phpunit.xml.dist
+playwright.config.ts
+AGENTS.md
+CLAUDE.md
+SPEC.md
+ROADMAP.md
+README.md
+.wporg-readiness.json
+.dev.env
+.dev.state
+compose.yaml
+bin
+docker
+.check-logs
+
+# The developer run checks out the factory and writes sandbox stubs next to the plugin;
+# Plugin Check builds the dist from the live checkout (Fable as Developer, 12-14).
+_factory/
+.env
+.env.*

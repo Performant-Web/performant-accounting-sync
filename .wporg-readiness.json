@@ -1,0 +1,9 @@
+{
+	"_note": "Settings for the factory's WordPress.org readiness check (factory WPORG.md, factory#123). bannedTags: competitors named in SPEC.md section 4, never used as readme tags. allowedHosts: hosts the code may name without a readme 'External services' entry.",
+	"bannedTags": [
+		"myworks sync for woocommerce & quickbooks online",
+		"integration for woocommerce and quickbooks",
+		"myworks sync for woocommerce & xero"
+	],
+	"allowedHosts": []
+}

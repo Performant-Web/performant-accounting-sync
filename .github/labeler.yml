@@ -1,0 +1,33 @@
+# Risk labels for pull requests, applied by .github/workflows/risk-gate.yml.
+# Tiers are explained in the factory's RISK.md:
+# https://github.com/Performant-Web/factory/blob/main/RISK.md
+# A PR can get several labels; the gate uses the highest. Anything that is
+# neither all-low nor high is medium (product code, tests with code, config).
+
+risk:high:
+  - changed-files:
+      - any-glob-to-any-file:
+          # How agents work on it (SPEC.md, ROADMAP.md and readme.txt are
+          # medium: the reviewer app checks them against the issue; factory
+          # DECISIONS row 64)
+          - "AGENTS.md"
+          - "CLAUDE.md"
+          # Automation, security and supply chain
+          - ".github/**"
+          - "composer.json"
+          - "composer.lock"
+          - "package.json"
+          - "package-lock.json"
+          # Data deletion and paid features
+          - "uninstall.php"
+          - "src/Pro/**"
+
+# Low only when EVERY changed file is docs or tests.
+risk:low:
+  - changed-files:
+      # Low is docs that change nothing a user or a test sees: docs/ and READMEs.
+      # SPEC.md, ROADMAP.md, readme.txt and tests/** are medium (the gate's default
+      # for anything neither all-low nor high): the reviewer reads them. Before
+      # 2026-12-14 every *.md and tests-only PR was low and merged unreviewed
+      # (factory#402 round 6: a tests-only PR turned a failing case into a skip).
+      - any-glob-to-all-files: "{docs/**,README.md,**/README.md,CONTRIBUTING.md,SECURITY.md}"
