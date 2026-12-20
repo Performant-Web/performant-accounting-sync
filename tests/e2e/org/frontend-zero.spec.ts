@@ -2,7 +2,7 @@ import { request as playwrightRequest, type APIRequestContext } from '@playwrigh
 import { test, expect, type RequestUtils } from '@wordpress/e2e-test-utils-playwright';
 import { perfHarness, perfSamples, testsCli } from '../utils/debug-log';
 
-// Org pain suite, frontend-zero (QUALITY §3 and §5, SPEC §10): five front-end URLs, each
+// Org pain suite, frontend-zero (QUALITY §3 and §5, SPEC §8): five front-end URLs, each
 // requested 50 times with the plugin inactive and 50 times active (in alternating rounds),
 // measured server-side by the test-only mu-plugin (tests/e2e/fixtures/perf-mu-plugin.php). The
 // median query counts may differ by none at all; that is the gate. The time added (fastest
@@ -13,7 +13,7 @@ const PLUGIN = 'performant-accounting-sync-for-woocommerce/performant-accounting
 const RUNS = 50;
 const ADMIN_RUNS = 10;
 const ROUNDS = 5;
-const MAX_ADDED_MS = 2; // SPEC §10's figure, reported against, not gated (row 109).
+const MAX_ADDED_MS = 2; // SPEC §8's figure, reported against, not gated (row 109).
 const FASTEST = Math.floor( RUNS / 4 );
 const ADMIN_SCREENS = [ '/wp-admin/edit.php', '/wp-admin/users.php' ];
 
@@ -156,7 +156,7 @@ test.describe( 'Org pain suite: nothing added to the front end', () => {
 		const failures = figures
 			.filter( ( { addedQueries } ) => addedQueries !== 0 )
 			.map( ( { path, addedQueries } ) => `${ path }: ${ addedQueries } added queries (median)` );
-		expect( failures, `+0 queries on the front end (SPEC §10)\n${ report }\n` ).toEqual( [] );
+		expect( failures, `+0 queries on the front end (SPEC §8)\n${ report }\n` ).toEqual( [] );
 	} );
 
 	test( 'admin screens other than ours, logged in: +0 queries', async ( { requestUtils, baseURL } ) => {
@@ -167,7 +167,7 @@ test.describe( 'Org pain suite: nothing added to the front end', () => {
 		const { off, on } = await compare( requestUtils, admin, ADMIN_SCREENS, ADMIN_RUNS );
 		await admin.dispose();
 		for ( const path of ADMIN_SCREENS ) {
-			expect( on[ path ].queries - off[ path ].queries, `added queries on ${ path } (SPEC §10)` ).toBe( 0 );
+			expect( on[ path ].queries - off[ path ].queries, `added queries on ${ path } (SPEC §8)` ).toBe( 0 );
 		}
 	} );
 } );
