@@ -104,4 +104,23 @@ class SettingsTest extends WP_UnitTestCase {
 		Settings::update_state( array( 'tenant_id' => null ) );
 		$this->assertSame( array( 'day_remaining' => 5 ), Settings::state() );
 	}
+
+	public function test_backfill_window() {
+		$day   = DAY_IN_SECONDS;
+		$now   = \Performant\AccountingSync\Core\Clock::now();
+		$cases = array(
+			'empty' => array( '', 30 ),
+			'far'   => array( gmdate( 'Y-m-d', $now - 40 * $day ), 30 ),
+			'near'  => array( gmdate( 'Y-m-d', $now - 10 * $day ), 10 ),
+		);
+		foreach ( $cases as $name => $case ) {
+			Settings::update( array( 'start_date' => $case[0] ) );
+			$from = strtotime( Settings::backfill_window()['from'] . ' UTC' );
+			// Midnight of the day, so within one day (plus a time-zone offset) of the target.
+			$this->assertEqualsWithDelta( $now - $case[1] * $day, $from, 2 * $day, $name );
+			$this->assertLessThanOrEqual( $now - ( $case[1] - 1 ) * $day + $day, $from + 2 * $day, $name );
+		}
+		Settings::update( array( 'start_date' => '' ) );
+		$this->assertSame( \Performant\AccountingSync\Core\Clock::mysql( $now ), Settings::backfill_window()['to'] );
+	}
 }
