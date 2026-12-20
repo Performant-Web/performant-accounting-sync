@@ -68,11 +68,14 @@ function medians( paths: string[], samples: Samples, runs: number ): Medians {
 
 /**
  * Toggling any plugin makes WooCommerce's parts query again on the next requests: Action Scheduler re-checks
- * its migration, and Jetpack's connection package refreshes a flag. Neither is ours, so both are settled.
+ * its migration, Jetpack's connection package refreshes a flag, and (WooCommerce 11.4) the declared HPOS
+ * compatibility makes FeaturesController read the `wc_installing` transient on every request, a query while it is
+ * absent (order-export#65). None is ours, so all are settled.
  */
 function settle(): void {
 	testsCli( 'wp transient delete jetpack_connection_active_plugins_refresh >/dev/null 2>&1 || true' );
 	testsCli( 'wp option update action_scheduler_migration_status complete >/dev/null 2>&1 || true' );
+	testsCli( 'wp transient set wc_installing no >/dev/null 2>&1 || true' );
 }
 
 /**
