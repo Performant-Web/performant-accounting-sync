@@ -32,12 +32,24 @@ final class Runner {
 	}
 
 	/**
-	 * Is an action for the hook pending?
+	 * Is an action for the hook waiting to run?
+	 *
+	 * Not as_has_scheduled_action(): that also counts an action that is running now, so a batch
+	 * could never schedule its own successor (SPEC F4 Scheduling).
 	 *
 	 * @param string $hook Action hook.
 	 */
 	public static function pending( string $hook ): bool {
-		return (bool) as_has_scheduled_action( $hook, null, self::GROUP );
+		$ids = as_get_scheduled_actions(
+			array(
+				'hook'     => $hook,
+				'group'    => self::GROUP,
+				'status'   => \ActionScheduler_Store::STATUS_PENDING,
+				'per_page' => 1,
+			),
+			'ids'
+		);
+		return array() !== $ids;
 	}
 
 	/**

@@ -72,6 +72,17 @@ if ( ! function_exists( 'wc_get_orders' ) ) {
 	}
 
 	/**
+	 * Find Action Scheduler actions.
+	 *
+	 * @param array<string, mixed> $args   Query.
+	 * @param string               $format Return format.
+	 * @return array<int, mixed>
+	 */
+	function as_get_scheduled_actions( $args = array(), $format = 'ARRAY_A' ) {
+		return array();
+	}
+
+	/**
 	 * Is an action pending?
 	 *
 	 * @param string      $hook  Hook.
@@ -81,5 +92,16 @@ if ( ! function_exists( 'wc_get_orders' ) ) {
 	 */
 	function as_has_scheduled_action( $hook, $args = null, $group = '' ) {
 		return false;
+	}
+}
+
+if ( ! class_exists( 'ActionScheduler_Store' ) ) {
+	/**
+	 * Action Scheduler's status names, for PHPStan only.
+	 */
+	class ActionScheduler_Store {
+		const STATUS_PENDING  = 'pending';
+		const STATUS_RUNNING  = 'in-progress';
+		const STATUS_COMPLETE = 'complete';
 	}
 }
