@@ -33,6 +33,8 @@ final class XeroLab {
 		'GET /api.xro/2.0/Organisation' => 'organisation',
 		'GET /api.xro/2.0/Accounts'     => 'accounts',
 		'GET /api.xro/2.0/TaxRates'     => 'tax_rates',
+		'GET /api.xro/2.0/Contacts'     => 'contacts',
+		'POST /api.xro/2.0/Contacts'    => 'contact_create',
 	);
 
 	private const FILES = array(
@@ -40,6 +42,8 @@ final class XeroLab {
 		'accounts'     => 'accounts.json',
 		'tax_rates'    => 'tax-rates.json',
 	);
+
+	private const NAME_TAKEN = 'The contact name %s is already assigned to another contact. The contact name must be unique across all active contacts.';
 
 	private const ERRORS = array(
 		'401' => array( 401, 'Unauthorized' ),
@@ -68,6 +72,13 @@ final class XeroLab {
 	 * @var array<int, array<string, string>>
 	 */
 	private static array $log = array();
+
+	/**
+	 * The request being answered: its query and decoded JSON body.
+	 *
+	 * @var array<string, mixed>
+	 */
+	private static array $request = array();
 
 	/**
 	 * Start answering. Call in set_up.
@@ -134,7 +145,7 @@ final class XeroLab {
 	}
 
 	/**
-	 * Every request seen, in order: method, host, path, grant_type, tenant, idempotency_key.
+	 * Every request seen, in order: method, host, path, grant_type, tenant, idempotency_key, where.
 	 *
 	 * @return array<int, array<string, string>>
 	 */
@@ -171,6 +182,7 @@ final class XeroLab {
 				'grant_type'      => $body['grant_type'] ?? '',
 				'tenant'          => (string) ( $headers['xero-tenant-id'] ?? '' ),
 				'idempotency_key' => (string) ( $headers['idempotency-key'] ?? '' ),
+				'where'           => (string) ( self::query_of( $url )['where'] ?? '' ),
 			)
 		);
 
@@ -186,8 +198,19 @@ final class XeroLab {
 			$route = 'refresh';
 		}
 
+		$query = self::query_of( $url );
+		$json          = json_decode( is_string( $args['body'] ?? null ) ? $args['body'] : '', true );
+		self::$request = array(
+			'query' => $query,
+			'json'  => is_array( $json ) ? $json : array(),
+			'key'   => (string) ( $headers['idempotency-key'] ?? '' ),
+		);
+
 		$next = isset( $state['queue'][ $route ] ) ? array_shift( $state['queue'][ $route ] ) : null;
 		self::save( $state );
+		if ( in_array( $next, array( 'none', 'two', 'name-taken' ), true ) ) {
+			return self::contacts( $route, $next, $host, $state );
+		}
 		if ( null !== $next && 'ok' !== $next ) {
 			return self::queued( $next, $host, $state );
 		}
@@ -221,7 +244,55 @@ final class XeroLab {
 		if ( ! in_array( $tenant, self::tenants( (string) $state['connections'] ), true ) ) {
 			return self::error( '403', $host, $state );
 		}
+		if ( 'contacts' === $route || 'contact_create' === $route ) {
+			return self::contacts( $route, 'ok', $host, $state );
+		}
 		return self::from_file( self::FILES[ $route ], $host, $state );
+	}
+
+	/**
+	 * The contact routes: a lookup by exact name, or a create (same idempotency key, same answer).
+	 *
+	 * @param string               $route contacts or contact_create.
+	 * @param string               $mode  ok, none, two or name-taken.
+	 * @param string               $host  Request host.
+	 * @param array<string, mixed> $state The lab's state.
+	 * @return array<string, mixed>
+	 */
+	private static function contacts( string $route, string $mode, string $host, array $state ): array {
+		$all = $state['contacts'];
+		if ( 'contacts' === $route ) {
+			$where = (string) ( self::$request['query']['where'] ?? '' );
+			$name  = preg_match( '/^Name=="((?:[^"\\\\]|\\\\.)*)"$/', $where, $m ) ? str_replace( '\\"', '"', $m[1] ) : null;
+			$found = 'none' === $mode ? array() : array_values( array_filter( $all, static fn( $c ) => $c['Name'] === $name ) );
+			if ( 'two' === $mode && null !== $name ) {
+				$found[] = array(
+					'ContactID' => 'c0000000-0000-4000-8000-000000000002',
+					'Name'      => $name,
+				);
+			}
+			usort( $found, static fn( $a, $b ) => strcmp( $a['Name'] . $a['ContactID'], $b['Name'] . $b['ContactID'] ) );
+			return self::answer( 200, array( 'Contacts' => $found ), $host, $state );
+		}
+		$key  = self::$request['key'];
+		$name = (string) ( self::$request['json']['Name'] ?? '' );
+		if ( '' !== $key && isset( $state['idem'][ $key ] ) ) {
+			return self::answer( 200, array( 'Contacts' => array( $state['idem'][ $key ] ) ), $host, $state );
+		}
+		if ( 'name-taken' === $mode ) {
+			$body = array( 'Elements' => array( array( 'ValidationErrors' => array( array( 'Message' => sprintf( self::NAME_TAKEN, $name ) ) ) ) ) );
+			return self::answer( 400, $body, $host, $state );
+		}
+		$contact              = array(
+			'ContactID' => sprintf( 'c0000000-0000-4000-8000-%012d', count( $all ) + 1 ),
+			'Name'      => $name,
+		);
+		$state['contacts'][]  = $contact;
+		if ( '' !== $key ) {
+			$state['idem'][ $key ] = $contact;
+		}
+		self::save( $state );
+		return self::answer( 200, array( 'Contacts' => array( $contact ) ), $host, $state );
 	}
 
 	/**
@@ -405,7 +476,30 @@ final class XeroLab {
 			'connections'   => 'one',
 			'queue'         => array(),
 			'day_remaining' => null,
+			'contacts'      => self::seed_contacts(),
+			'idem'          => array(),
 		);
+	}
+
+	/**
+	 * The query arguments of a URL.
+	 *
+	 * @param string $url Request URL.
+	 * @return array<string, mixed>
+	 */
+	private static function query_of( string $url ): array {
+		parse_str( (string) wp_parse_url( $url, PHP_URL_QUERY ), $query );
+		return $query;
+	}
+
+	/**
+	 * The contacts the lab starts with.
+	 *
+	 * @return array<int, array<string, string>>
+	 */
+	private static function seed_contacts(): array {
+		$json = json_decode( (string) file_get_contents( __DIR__ . '/contacts-shared.json' ), true ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- a local fixture.
+		return (array) $json['body']['Contacts'];
 	}
 
 	/**
