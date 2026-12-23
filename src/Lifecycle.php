@@ -7,6 +7,7 @@
 
 namespace Performant\AccountingSync;
 
+use Performant\AccountingSync\Xero\OAuth;
 use WP_Site;
 
 // phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- Our own tables, whose names come from $wpdb->prefix.
@@ -212,9 +213,13 @@ final class Lifecycle {
 	}
 
 	/**
-	 * Uninstall on the current site: secrets and run state always; the rest unless Keep data is on (SPEC §9).
+	 * Uninstall on the current site: one revoke call when connected, then secrets and run state always; the rest unless Keep data is on (SPEC §9, §14).
 	 */
 	public static function uninstall(): void {
+		if ( OAuth::is_connected() ) {
+			// One revoke call; any answer, a time-out or unreadable tokens (no request then) let uninstall go on (§13).
+			OAuth::revoke( 5 );
+		}
 		$keep = (bool) get_option( 'perfacct_keep_data' );
 		self::unschedule();
 		self::delete_options( self::ALWAYS_REMOVED );

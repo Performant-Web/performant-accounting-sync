@@ -21,7 +21,7 @@ final class Http {
 	 *
 	 * @param string               $method HTTP method.
 	 * @param string               $url    Full https URL.
-	 * @param array<string, mixed> $args   wp_remote_request args, plus optional record (ledger record id).
+	 * @param array<string, mixed> $args   wp_remote_request args, plus optional record (ledger record id); timeout may only shorten the 30 seconds.
 	 * @return array{code:int,body:string,headers:array<string,string>}|WP_Error
 	 */
 	public static function request( string $method, string $url, array $args = array() ) {
@@ -36,7 +36,7 @@ final class Http {
 		$record = isset( $args['record'] ) ? (int) $args['record'] : 0;
 		unset( $args['record'], $args['retries'] );
 		$args['method']              = strtoupper( $method );
-		$args['timeout']             = 30;
+		$args['timeout']             = min( 30, max( 1, (int) ( $args['timeout'] ?? 30 ) ) );
 		$args['redirection']         = 0;
 		$args['limit_response_size'] = 1048576;
 

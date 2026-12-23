@@ -20,6 +20,13 @@ final class Clock {
 	public static bool $fake_sleep = false;
 
 	/**
+	 * Called after each fake sleep (tests: another process acting while this one waits).
+	 *
+	 * @var callable|null
+	 */
+	public static $on_sleep = null;
+
+	/**
 	 * Seconds added to the real time.
 	 *
 	 * @var int
@@ -50,6 +57,9 @@ final class Clock {
 	public static function sleep( int $microseconds ): void {
 		if ( self::$fake_sleep ) {
 			self::$offset += intdiv( $microseconds, 1000000 );
+			if ( null !== self::$on_sleep ) {
+				( self::$on_sleep )();
+			}
 			return;
 		}
 		usleep( $microseconds );
@@ -70,5 +80,6 @@ final class Clock {
 	public static function reset(): void {
 		self::$offset     = 0;
 		self::$fake_sleep = false;
+		self::$on_sleep   = null;
 	}
 }
