@@ -147,6 +147,14 @@ final class ContactsTest extends WP_UnitTestCase {
 		$this->assertSame( 'Name=="Shop sales"', $this->latest_lookup_name() );
 	}
 
+	public function test_shared_mapped_answers_the_id_then_nothing_after_forget(): void {
+		$this->assertSame( '', Contacts::shared_mapped( XeroLab::TENANT_ONE ) );
+		Contacts::resolve_shared( $this->client(), XeroLab::TENANT_ONE );
+		$this->assertSame( self::LAB_ID, Contacts::shared_mapped( XeroLab::TENANT_ONE ) );
+		Contacts::forget_shared( XeroLab::TENANT_ONE );
+		$this->assertSame( '', Contacts::shared_mapped( XeroLab::TENANT_ONE ) );
+	}
+
 	private function latest_lookup_name(): string {
 		$last = array_values( array_filter( $this->calls(), static fn( $r ) => 'GET' === $r['method'] ) );
 		return (string) end( $last )['where'];

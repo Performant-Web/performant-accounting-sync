@@ -43,7 +43,7 @@ final class Contacts {
 			Events::failure( 'contacts_table', 'The contacts table is missing' );
 			return array( 'kind' => 'no_answer' );
 		}
-		$mapped = self::mapped( $tenant_id );
+		$mapped = self::shared_mapped( $tenant_id );
 		if ( '' !== $mapped ) {
 			return array(
 				'kind'       => 'ok',
@@ -156,7 +156,7 @@ final class Contacts {
 	 *
 	 * @param string $tenant_id Organisation id.
 	 */
-	private static function mapped( string $tenant_id ): string {
+	public static function shared_mapped( string $tenant_id ): string {
 		global $wpdb;
 		return (string) $wpdb->get_var(
 			$wpdb->prepare(

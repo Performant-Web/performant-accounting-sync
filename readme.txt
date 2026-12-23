@@ -28,6 +28,7 @@ Xero's [terms of use](https://www.xero.com/legal/terms/) and [privacy notice](ht
 = 0.1.0 =
 * In development. Recording: orders are recorded when they reach the trigger status, and changes to an order already in Xero are flagged.
 * In development. Sending: waiting orders go to Xero as draft invoices, one at a time, with the sending state, pacing and pauses.
+* In development. Sending: a record whose shared contact is already known is sent without waiting, so a batch sends up to 20 invoices.
 * In development. Recovery: an order left in the sending state is looked up in Xero by its reference before it is ever sent again, and orders from before the installation are looked up by reference and label first.
 * In development. WooCommerce → Accounting Sync: the Connection tab (the steps to create your Xero app, the redirect URI with Copy, the client id and secret, Connect to Xero, choosing the organisation, Refresh from Xero and Disconnect) and the status header's connection lines; REST `GET /status`.
 * In development. REST routes for connecting: save the client id and secret, connect, choose the organisation, disconnect and refresh the lists from Xero, for users who can manage WooCommerce only (filter `perfacct_capability`).
