@@ -159,4 +159,35 @@ class LedgerTest extends WP_UnitTestCase {
 		$order->set_status( 'on-hold' );
 		$this->assertSame( 'status', Ledger::change_for( $order, '51.98' ) );
 	}
+
+	public function test_stale_sending_returns_only_this_tenants_old_sending_records_in_order(): void {
+		$ids = array();
+		foreach ( array( 1, 2, 3, 4, 5, 6 ) as $n ) {
+			$row              = $this->row( 2000 + $n );
+			$row['tenant_id'] = 6 === $n ? 'tenant-2' : 'tenant-1';
+			$res              = Ledger::insert( $row );
+			$ids[ $n ]        = $res['id'];
+		}
+		$set = static function ( int $id, string $status, string $sent_at ): void {
+			global $wpdb;
+			$wpdb->update(
+				Lifecycle::records_table(),
+				array(
+					'status'  => $status,
+					'sent_at' => $sent_at,
+				),
+				array( 'id' => $id )
+			);
+		};
+		$set( $ids[1], 'sending', '2026-01-01 00:10:00' );
+		$set( $ids[2], 'sending', '2026-01-01 00:05:00' );
+		$set( $ids[3], 'sending', '2026-01-01 01:00:00' ); // Newer than the cut-off.
+		$set( $ids[4], 'created', '2026-01-01 00:01:00' ); // Another status.
+		$set( $ids[5], 'sending', '2026-01-01 00:05:00' ); // Same time as #2: by id.
+		$set( $ids[6], 'sending', '2026-01-01 00:01:00' ); // Another tenant.
+		$before = strtotime( '2026-01-01 00:30:00 UTC' );
+		$found  = array_map( 'intval', array_column( Ledger::stale_sending( 'tenant-1', $before ), 'id' ) );
+		$this->assertSame( array( $ids[2], $ids[5], $ids[1] ), $found );
+		$this->assertCount( 2, Ledger::stale_sending( 'tenant-1', $before, 2 ) );
+	}
 }

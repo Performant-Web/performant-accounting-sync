@@ -420,31 +420,66 @@ final class RecoveryTest extends WP_UnitTestCase {
 	}
 
 	public function test_random_runs_never_make_two_live_entries(): void {
-		$this->seed         = 20260101;
-		list( $id, $order ) = $this->waiting();
+		$this->seed = 20260101;
 		XeroLab::ignore_idempotency( true );
 		$points = array( 'after_sending', 'after_answer', 'after_record' );
+		$ended  = array();
 		for ( $run = 0; $run < 1000; $run++ ) {
-			$dice = $this->roll( 0, 9 );
-			if ( $dice < 3 ) {
-				XeroLab::crash_at( $points[ $this->roll( 0, 2 ) ] );
-			} elseif ( $dice < 5 ) {
-				XeroLab::queue( 'invoice_create', array( array( 'timeout', '500', '429' )[ $this->roll( 0, 2 ) ] ) );
-			} elseif ( 5 === $dice ) {
-				XeroLab::queue( 'invoice_list', array( array( 'timeout', '500', '400' )[ $this->roll( 0, 2 ) ] ) );
-			} elseif ( 6 === $dice ) {
-				$order->set_status( array( 'cancelled', 'completed', 'trash' )[ $this->roll( 0, 2 ) ] );
-				$order->save();
+			list( $id, $order ) = $this->waiting();
+			$reference          = Ledger::reference( $order );
+			$where              = 'seed 20260101 run ' . $run;
+			for ( $round = 0; $round < 3; $round++ ) {
+				$this->random_event( $order, $points, 0 === $round );
+				try {
+					SyncJob::batch();
+				} catch ( LabCrash $e ) {
+					Lock::release( 'sync' );
+				}
+				remove_all_actions( 'perfacct_entry_created' );
+				Settings::update_state( array( 'pause_until' => null ) );
+				Clock::set_offset( Clock::now() - time() + 700 );
+				$this->assertLessThanOrEqual( 1, $this->live_invoices( $reference ), $where . ' round ' . $round );
 			}
-			try {
-				SyncJob::batch();
-			} catch ( LabCrash $e ) {
-				Lock::release( 'sync' );
+			$status = $this->status( $id );
+			if ( in_array( $status, array( 'created', 'created_mismatch', 'found_existing' ), true ) ) {
+				$this->assertSame( 1, $this->live_invoices( $reference ), $where . ' is ' . $status );
 			}
-			remove_all_actions( 'perfacct_entry_created' );
-			Settings::update_state( array( 'pause_until' => null ) );
-			Clock::set_offset( Clock::now() - time() + 700 );
-			$this->assertLessThanOrEqual( 1, $this->live_invoices( Ledger::reference( $order ) ), 'seed 20260101 run ' . $run );
+			$ended[ $status ] = ( $ended[ $status ] ?? 0 ) + 1;
+		}
+		$this->assertGreaterThan( 0, $ended['created'] ?? 0, 'no run ended created: ' . wp_json_encode( $ended ) );
+		$this->assertGreaterThan( 0, $ended['needs_check'] ?? 0, 'no run ended needs_check: ' . wp_json_encode( $ended ) );
+	}
+
+	/**
+	 * One random thing that happens before a batch.
+	 *
+	 * @param \WC_Order $order  The order.
+	 * @param string[]  $points Crash points.
+	 * @param bool      $first  Whether this is the run's first round.
+	 */
+	private function random_event( \WC_Order $order, array $points, bool $first ): void {
+		$dice = $this->roll( 0, 11 );
+		if ( $dice < 3 ) {
+			XeroLab::crash_at( $points[ $this->roll( 0, 2 ) ] );
+		} elseif ( $dice < 5 ) {
+			XeroLab::queue( 'invoice_create', array( array( 'timeout', '500', '429' )[ $this->roll( 0, 2 ) ] ) );
+		} elseif ( 5 === $dice ) {
+			XeroLab::queue( 'invoice_list', array( array( 'timeout', '500', '400' )[ $this->roll( 0, 2 ) ] ) );
+		} elseif ( 6 === $dice ) {
+			$order->set_status( array( 'cancelled', 'completed' )[ $this->roll( 0, 1 ) ] );
+			$order->save();
+		} elseif ( 7 === $dice ) {
+			$order->set_customer_note( 'edited ' . $this->roll( 0, 999 ) );
+			$order->save();
+		} elseif ( 8 === $dice ) {
+			$order->set_status( 'trash' );
+			$order->save();
+		} elseif ( 9 === $dice && ! $first ) {
+			$order->set_status( 'completed' );
+			$order->save();
+		} elseif ( 10 === $dice ) {
+			// A stalled batch: another run holds the lock past its life.
+			Lock::acquire( 'sync', 600 );
 		}
 	}
 }
