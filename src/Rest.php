@@ -1,0 +1,196 @@
+<?php
+/**
+ * The REST routes under performant-accounting/v1 (SPEC §9 REST, CORE C4).
+ *
+ * @package Performant\AccountingSync
+ */
+
+namespace Performant\AccountingSync;
+
+use Performant\AccountingSync\Xero\Lists;
+use Performant\AccountingSync\Xero\OAuth;
+use WP_Error;
+use WP_REST_Request;
+
+/**
+ * The REST base (capability, nonce, error shape) and the F1 routes. No route answers with a secret,
+ * a token or the OAuth state (Must never 8).
+ */
+final class Rest {
+
+	public const NAMESPACE = 'performant-accounting/v1';
+
+	private const MAX_CREDENTIAL = 200;
+
+	/**
+	 * The capability every route needs.
+	 */
+	public static function capability(): string {
+		/**
+		 * The capability for the screen, every route and every action.
+		 *
+		 * @param string $capability Default `manage_woocommerce`.
+		 */
+		return (string) apply_filters( 'perfacct_capability', 'manage_woocommerce' );
+	}
+
+	/**
+	 * Register one route. Cookie requests without the REST nonce are anonymous, so WordPress answers 401;
+	 * a user without the capability gets 403.
+	 *
+	 * @param string               $method   HTTP method.
+	 * @param non-falsy-string     $path     Path under the namespace, with a leading slash.
+	 * @param callable             $callback Handler.
+	 * @param array<string, mixed> $args     JSON-schema args.
+	 */
+	public static function route( string $method, string $path, callable $callback, array $args = array() ): void {
+		register_rest_route(
+			self::NAMESPACE,
+			$path,
+			array(
+				'methods'             => $method,
+				'callback'            => $callback,
+				'permission_callback' => static fn() => current_user_can( self::capability() ),
+				'args'                => $args,
+			)
+		);
+	}
+
+	/**
+	 * The F1 routes, on rest_api_init.
+	 */
+	public static function register_routes(): void {
+		// Type only: WordPress checks args before the permission callback, and a refused caller gets 401 or 403, never 400.
+		$text = array( 'type' => 'string' );
+		self::route(
+			'POST',
+			'/credentials',
+			array( self::class, 'save_credentials' ),
+			array(
+				'client_id'     => $text,
+				'client_secret' => $text,
+			)
+		);
+		self::route( 'POST', '/connect', array( self::class, 'connect' ) );
+		self::route( 'POST', '/organisation', array( self::class, 'organisation' ), array( 'tenant_id' => $text ) );
+		self::route( 'POST', '/disconnect', array( self::class, 'disconnect' ) );
+		self::route( 'POST', '/lists/refresh', array( self::class, 'refresh_lists' ) );
+	}
+
+	/**
+	 * POST /credentials: save the client id and secret; never echo them.
+	 *
+	 * @param WP_REST_Request $request The request.
+	 * @return array{saved:bool}|WP_Error
+	 */
+	public static function save_credentials( WP_REST_Request $request ) {
+		$id     = trim( (string) $request->get_param( 'client_id' ) );
+		$secret = trim( (string) $request->get_param( 'client_secret' ) );
+		foreach ( array( $id, $secret ) as $value ) {
+			if ( '' === $value || mb_strlen( $value ) > self::MAX_CREDENTIAL ) {
+				return self::error( 'perfacct_invalid', __( 'Enter the client id and secret from your Xero app.', 'performant-accounting-sync-for-woocommerce' ), 400 );
+			}
+		}
+		OAuth::save_credentials( $id, $secret );
+		return array( 'saved' => true );
+	}
+
+	/**
+	 * POST /connect: Xero's authorisation URL. Offered only while not connected (F1).
+	 *
+	 * @return array{url:string}|WP_Error
+	 */
+	public static function connect() {
+		if ( ! Vault::has_credentials() ) {
+			return self::error( 'perfacct_no_credentials', __( 'Save the client id and secret first.', 'performant-accounting-sync-for-woocommerce' ), 409 );
+		}
+		if ( OAuth::is_connected() ) {
+			return self::error( 'perfacct_connected', __( 'Already connected. Disconnect first to change organisation.', 'performant-accounting-sync-for-woocommerce' ), 409 );
+		}
+		$url = OAuth::authorize_url( get_current_user_id() );
+		if ( is_wp_error( $url ) ) {
+			return self::error( (string) $url->get_error_code(), $url->get_error_message(), 409 );
+		}
+		return array( 'url' => $url );
+	}
+
+	/**
+	 * POST /organisation: choose one of the organisations Xero offered.
+	 *
+	 * @param WP_REST_Request $request The request.
+	 * @return array<string, mixed>|WP_Error
+	 */
+	public static function organisation( WP_REST_Request $request ) {
+		$chosen = OAuth::choose_organisation( (string) $request->get_param( 'tenant_id' ), get_current_user_id() );
+		if ( is_wp_error( $chosen ) ) {
+			return self::error( 'perfacct_invalid', $chosen->get_error_message(), 400 );
+		}
+		$tenant = OAuth::tenant();
+		return array(
+			'connected'    => null !== $tenant,
+			'organisation' => self::organisation_summary(),
+			'lists_ready'  => null !== $tenant && Lists::ready( $tenant['id'] ),
+		);
+	}
+
+	/**
+	 * POST /disconnect: revoke and forget, whatever Xero answered (F1).
+	 *
+	 * @return array{disconnected:bool}
+	 */
+	public static function disconnect(): array {
+		OAuth::disconnect();
+		return array( 'disconnected' => true );
+	}
+
+	/**
+	 * POST /lists/refresh: the 3 list calls. 502 when Xero, not the request, failed.
+	 *
+	 * @return array<string, mixed>|WP_Error
+	 */
+	public static function refresh_lists() {
+		$tenant = OAuth::tenant();
+		$client = OAuth::client();
+		if ( null === $tenant || null === $client ) {
+			return self::error( 'perfacct_not_connected', __( 'Connect to Xero first.', 'performant-accounting-sync-for-woocommerce' ), 409 );
+		}
+		if ( ! Lists::refresh( $client, $tenant['id'] ) ) {
+			return self::error( 'perfacct_xero_unreadable', Lists::ERROR_TEXT, 502 );
+		}
+		$lists = (array) ( Settings::cache()['lists'] ?? array() );
+		return array(
+			'organisation' => self::organisation_summary(),
+			'accounts'     => count( Lists::accounts() ),
+			'tax_rates'    => count( Lists::tax_rates() ),
+			'read_at'      => (string) ( $lists['read_at'] ?? '' ),
+		);
+	}
+
+	/**
+	 * The connected organisation: its name as Xero listed it when connecting, and the base currency from the lists.
+	 *
+	 * @return array{name:string,base_currency:string}|null
+	 */
+	private static function organisation_summary(): ?array {
+		$tenant = OAuth::tenant();
+		if ( null === $tenant ) {
+			return null;
+		}
+		$org = Lists::ready( $tenant['id'] ) ? Lists::organisation() : null;
+		return array(
+			'name'          => $tenant['name'],
+			'base_currency' => null !== $org ? $org['base_currency'] : '',
+		);
+	}
+
+	/**
+	 * An error in CORE C4's shape: code, message, data.status.
+	 *
+	 * @param string $code    Error code.
+	 * @param string $message For the owner.
+	 * @param int    $status  HTTP status.
+	 */
+	private static function error( string $code, string $message, int $status ): WP_Error {
+		return new WP_Error( $code, $message, array( 'status' => $status ) );
+	}
+}

@@ -33,6 +33,8 @@ final class Plugin {
 		// The action fires only when WooCommerce is active, at its init, which comes after plugins_loaded.
 		add_action( 'before_woocommerce_init', array( self::class, 'declare_woocommerce_compatibility' ) );
 
+		add_action( 'rest_api_init', array( Rest::class, 'register_routes' ) );
+
 		add_action( Jobs\ScanJob::HOOK, array( Jobs\ScanJob::class, 'batch' ) );
 		add_action( Jobs\Runner::SYNC_HOOK, array( Jobs\SyncJob::class, 'run' ) );
 
