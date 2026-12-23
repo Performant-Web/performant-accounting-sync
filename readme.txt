@@ -25,4 +25,4 @@ Xero's [terms of use](https://www.xero.com/legal/terms/) and [privacy notice](ht
 == Changelog ==
 
 = 0.1.0 =
-* In development.
+* In development. Sending: waiting orders go to Xero as draft invoices, one at a time, with the sending state, pacing and pauses.

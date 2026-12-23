@@ -16,7 +16,8 @@ use Performant\AccountingSync\Settings;
  */
 final class Runner {
 
-	public const GROUP = 'perfacct';
+	public const GROUP     = 'perfacct';
+	public const SYNC_HOOK = 'perfacct_sync';
 
 	/**
 	 * Schedule one action unless one is pending.

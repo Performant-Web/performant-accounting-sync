@@ -1,0 +1,456 @@
+<?php
+/**
+ * SyncJob tests: sending waiting orders, against the Xero lab and the test clock.
+ *
+ * @package Performant\AccountingSync
+ */
+
+namespace Performant\AccountingSync\Tests\Jobs;
+
+use Performant\AccountingSync\Core\Clock;
+use Performant\AccountingSync\Core\Lock;
+use Performant\AccountingSync\Jobs\Runner;
+use Performant\AccountingSync\Jobs\SyncJob;
+use Performant\AccountingSync\Ledger;
+use Performant\AccountingSync\Lifecycle;
+use Performant\AccountingSync\Mapping;
+use Performant\AccountingSync\Settings;
+use Performant\AccountingSync\Tests\XeroLab;
+use Performant\AccountingSync\Vault;
+use Performant\AccountingSync\Xero\OAuth;
+use WP_UnitTestCase;
+
+// phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- Tests use our own tables.
+
+require_once dirname( __DIR__, 2 ) . '/fixtures/xero/XeroLab.php';
+
+/**
+ * Covers SyncJob::batch().
+ */
+final class SyncJobTest extends WP_UnitTestCase {
+
+	/**
+	 * The record's status as each invoice POST left.
+	 *
+	 * @var string[]
+	 */
+	private array $sent_status = array();
+
+	public function set_up() {
+		parent::set_up();
+		if ( ! class_exists( 'WC_Order' ) || ! function_exists( 'as_schedule_single_action' ) ) {
+			$this->markTestSkipped( 'WooCommerce is not active.' );
+		}
+		remove_filter( 'query', array( $this, '_create_temporary_tables' ) );
+		remove_filter( 'query', array( $this, '_drop_temporary_tables' ) );
+		$this->drop();
+		Lifecycle::install();
+		// DDL commits the test transaction: start a new one so parent::tear_down() rolls the test's rows back.
+		$GLOBALS['wpdb']->query( 'START TRANSACTION' );
+		// Items left committed by earlier DDL would join a new order that reuses their id.
+		$GLOBALS['wpdb']->query( "DELETE FROM {$GLOBALS['wpdb']->prefix}woocommerce_order_items" );
+		update_option( 'perfacct_site_key', '9f8e7d6c' );
+		delete_option( Settings::STATE );
+		delete_option( Settings::CACHE );
+		delete_option( Settings::OPTION );
+		Vault::forget();
+		as_unschedule_all_actions( Runner::SYNC_HOOK, array(), Runner::GROUP );
+		XeroLab::start();
+		OAuth::save_credentials( XeroLab::CLIENT_ID, XeroLab::CLIENT_SECRET );
+		OAuth::authorize_url( 1 );
+		OAuth::callback( array( 'state' => (string) get_transient( 'perfacct_oauth_1' ) ), 1 );
+		Settings::update(
+			array(
+				'trigger_status'   => 'completed',
+				'account_sales'    => '200',
+				'account_shipping' => '260',
+				'account_fees'     => '400',
+				'tax_none'         => 'NONE',
+				'tax_map'          => array( '4' => 'OUTPUT' ),
+			)
+		);
+		Settings::update( array( 'confirmed_hash' => Mapping::hash() ) );
+		Settings::set_sync_on( true );
+		Clock::$fake_sleep = true;
+		$this->sent_status = array();
+	}
+
+	public function tear_down() {
+		XeroLab::stop();
+		Vault::forget();
+		Clock::reset();
+		Lock::release( 'sync' );
+		as_unschedule_all_actions( Runner::SYNC_HOOK, array(), Runner::GROUP );
+		remove_all_actions( 'perfacct_entry_created' );
+		remove_all_actions( 'perfacct_send_failed' );
+		remove_all_filters( 'pre_http_request' );
+		parent::tear_down();
+	}
+
+	private function drop(): void {
+		global $wpdb;
+		$wpdb->query( 'DROP TABLE IF EXISTS `' . Lifecycle::records_table() . '`' );
+		$wpdb->query( 'DROP TABLE IF EXISTS `' . Lifecycle::contacts_table() . '`' );
+		delete_option( 'perfacct_db_version' );
+	}
+
+	/**
+	 * Order #1001 style: 51.98 in CAD, completed, with a waiting record.
+	 *
+	 * @param string $date The record's doc_date.
+	 * @return array{0:int,1:\WC_Order}
+	 */
+	private function waiting( string $date = '2026-01-01 00:00:00' ): array {
+		$ship = new \WC_Order_Item_Shipping();
+		$ship->set_method_title( 'Flat rate' );
+		$ship->set_total( '10.00' );
+		$ship->set_taxes( array( 'total' => array( 4 => '1.30' ) ) );
+		$line = new \WC_Order_Item_Product();
+		$line->set_name( 'Blue Mug' );
+		$line->set_quantity( 3 );
+		$line->set_subtotal( '36' );
+		$line->set_total( '36' );
+		$line->set_taxes(
+			array(
+				'total'    => array( 4 => '4.68' ),
+				'subtotal' => array( 4 => '4.68' ),
+			)
+		);
+		$line->set_total_tax( '4.68' );
+		$order = new \WC_Order();
+		$order->set_currency( 'CAD' );
+		$order->add_item( $line );
+		$order->add_item( $ship );
+		$order->set_cart_tax( '4.68' );
+		$order->set_shipping_tax( '1.30' );
+		$order->set_total( '51.98' );
+		$order->set_status( 'completed' );
+		$order->save();
+		$res = Ledger::insert(
+			array(
+				'tenant_id'  => XeroLab::TENANT_ONE,
+				'doc_type'   => 'order',
+				'doc_id'     => $order->get_id(),
+				'order_id'   => $order->get_id(),
+				'doc_number' => (string) $order->get_order_number(),
+				'doc_date'   => $date,
+				'wc_total'   => '51.9800',
+				'currency'   => 'CAD',
+				'reference'  => Ledger::reference( $order ),
+				'status'     => 'waiting',
+				'reason'     => null,
+			)
+		);
+		return array( $res['id'], $order );
+	}
+
+	private function status( int $id ): string {
+		return (string) Ledger::get( $id )['status'];
+	}
+
+	/**
+	 * Invoice requests seen by the lab.
+	 *
+	 * @return array<int, array<string, string>>
+	 */
+	private function invoice_posts(): array {
+		return array_values( array_filter( XeroLab::requests(), static fn( $r ) => 'POST' === $r['method'] && '/api.xro/2.0/Invoices' === $r['path'] ) );
+	}
+
+	private function next_action(): ?int {
+		$ids = as_get_scheduled_actions(
+			array(
+				'hook'   => Runner::SYNC_HOOK,
+				'status' => \ActionScheduler_Store::STATUS_PENDING,
+			),
+			'ids'
+		);
+		if ( ! $ids ) {
+			return null;
+		}
+		return (int) \ActionScheduler::store()->get_date( $ids[0] )->getTimestamp();
+	}
+
+	private function pending_count(): int {
+		return count(
+			as_get_scheduled_actions(
+				array(
+					'hook'   => Runner::SYNC_HOOK,
+					'status' => \ActionScheduler_Store::STATUS_PENDING,
+				),
+				'ids'
+			)
+		);
+	}
+
+	public function test_order_is_sent_as_sending_then_created(): void {
+		list( $id, $order ) = $this->waiting();
+		$fired              = array();
+		add_action(
+			'perfacct_entry_created',
+			static function ( $rid, $xid ) use ( &$fired ) {
+				$fired[] = array( $rid, $xid );
+			},
+			10,
+			2
+		);
+		add_filter(
+			'pre_http_request',
+			function ( $pre, $args, $url ) use ( $id ) {
+				if ( str_contains( $url, '/Invoices' ) ) {
+					$this->sent_status[] = $this->status( $id );
+				}
+				return $pre;
+			},
+			0,
+			3
+		);
+		$result = SyncJob::batch();
+
+		$this->assertNull( $result['stopped'] );
+		$posts = $this->invoice_posts();
+		$this->assertCount( 1, $posts );
+		$this->assertStringEndsWith( '-o-' . $order->get_id() . '-1', $posts[0]['idempotency_key'] );
+		$body = json_decode( $posts[0]['json'], true );
+		$this->assertSame( 'DRAFT', $body['Status'] );
+		$this->assertSame( Ledger::reference( $order ), $body['Reference'] );
+		$this->assertSame( array( 'sending' ), $this->sent_status );
+		$row = Ledger::get( $id );
+		$this->assertSame( 'created', $row['status'] );
+		$this->assertSame( 'INV-1', $row['xero_number'] );
+		$this->assertSame( 'a0000000-0000-4000-8000-000000000001', $row['xero_id'] );
+		$this->assertSame( 'none', $row['wc_change'] );
+		$this->assertSame( array( array( $id, $row['xero_id'] ) ), $fired );
+	}
+
+	public function test_nothing_is_sent_before_confirm(): void {
+		for ( $i = 0; $i < 3; $i++ ) {
+			$this->waiting();
+		}
+		Settings::update( array( 'confirmed_hash' => '' ) );
+		SyncJob::batch();
+		$this->assertCount( 0, $this->invoice_posts() );
+		$this->assertNull( $this->next_action() );
+
+		Settings::update( array( 'confirmed_hash' => Mapping::hash() ) );
+		SyncJob::batch();
+		$this->assertCount( 3, $this->invoice_posts() );
+	}
+
+	public function test_a_batch_is_20_calls_spaced_by_a_second(): void {
+		for ( $i = 0; $i < 45; $i++ ) {
+			$this->waiting( gmdate( 'Y-m-d H:i:s', 1700000000 + $i ) );
+		}
+		$times  = array();
+		$before = count( XeroLab::requests() );
+		add_filter(
+			'pre_http_request',
+			static function ( $pre ) use ( &$times ) {
+				$times[] = Clock::now();
+				return $pre;
+			},
+			0
+		);
+		$start  = Clock::now();
+		$result = SyncJob::batch();
+
+		$this->assertLessThanOrEqual( 20, $result['calls'] );
+		$this->assertGreaterThan( 5, count( $times ) );
+		$this->assertLessThanOrEqual( 20, count( XeroLab::requests() ) - $before );
+		$this->assertSame( count( $times ), count( array_unique( $times ) ) );
+		$this->assertSame( 1, $this->pending_count() );
+		$this->assertGreaterThanOrEqual( $start + 60, (int) $this->next_action() );
+		$this->assertLessThan( $start + 600, (int) $this->next_action() );
+	}
+
+	public function test_day_limit_pauses_until_00_05(): void {
+		$this->waiting( '2026-01-01 00:00:00' );
+		$this->waiting( '2026-01-02 00:00:00' );
+		XeroLab::day_remaining( 50 );
+		$result = SyncJob::batch();
+		$this->assertSame( 'day_limit', $result['stopped'] );
+		$this->assertCount( 1, $this->invoice_posts() );
+		$pause = strtotime( Settings::state()['pause_until'] . ' UTC' );
+		$this->assertSame( '00:05:00', gmdate( 'H:i:s', $pause ) );
+		$this->assertGreaterThan( Clock::now(), $pause );
+		$this->assertSame( $pause, $this->next_action() );
+
+		Clock::set_offset( $pause - time() + 1 );
+		XeroLab::day_remaining( null );
+		SyncJob::batch();
+		$this->assertCount( 2, $this->invoice_posts() );
+		$this->assertArrayNotHasKey( 'day_remaining', Settings::state() );
+	}
+
+	public function test_a_400_fails_the_record(): void {
+		list( $id ) = $this->waiting();
+		$failed     = array();
+		add_action(
+			'perfacct_send_failed',
+			static function ( $rid, $message ) use ( &$failed ) {
+				$failed[] = array( $rid, $message );
+			},
+			10,
+			2
+		);
+		XeroLab::queue( 'invoice_create', array( '400-account' ) );
+		SyncJob::batch();
+		$row = Ledger::get( $id );
+		$this->assertSame( 'failed', $row['status'] );
+		$this->assertSame( "Account code '999' is not a valid code", $row['message'] );
+		$this->assertSame( array( array( $id, $row['message'] ) ), $failed );
+	}
+
+	/**
+	 * A batch-level answer puts the record back and stops.
+	 *
+	 * @dataProvider batch_level_answers
+	 *
+	 * @param string[] $queue Queued answers.
+	 * @param string   $stop  Expected stop.
+	 */
+	public function test_batch_level_answers_return_the_record_to_waiting( array $queue, string $stop ): void {
+		list( $id ) = $this->waiting();
+		$this->waiting( '2026-02-01 00:00:00' );
+		XeroLab::queue( 'invoice_create', $queue );
+		$result = SyncJob::batch();
+		$this->assertSame( $stop, $result['stopped'] );
+		$this->assertSame( 'waiting', $this->status( $id ) );
+		$this->assertCount( count( $queue ), $this->invoice_posts() );
+	}
+
+	public function batch_level_answers(): array {
+		return array(
+			'401 twice' => array( array( '401', '401' ), 'connection' ),
+			'403'       => array( array( '403' ), 'connection' ),
+			'429'       => array( array( '429' ), 'rate_limited' ),
+			'429 day'   => array( array( '429-day' ), 'day_limit' ),
+		);
+	}
+
+	public function test_429_pauses_for_the_wait_and_the_day_to_00_05(): void {
+		$this->waiting();
+		XeroLab::queue( 'invoice_create', array( '429' ) );
+		$now = Clock::now();
+		SyncJob::batch();
+		$this->assertEqualsWithDelta( $now + 30, strtotime( Settings::state()['pause_until'] . ' UTC' ), 2 );
+	}
+
+	public function test_401_twice_sets_the_connection_error(): void {
+		$this->waiting();
+		XeroLab::queue( 'invoice_create', array( '401', '401' ) );
+		SyncJob::batch();
+		$this->assertNotEmpty( Settings::state()['connection_error'] );
+	}
+
+	public function test_timeouts_leave_sending_and_stop_after_three(): void {
+		$ids = array();
+		for ( $i = 0; $i < 4; $i++ ) {
+			list( $ids[] ) = $this->waiting( '2026-01-0' . ( $i + 1 ) . ' 00:00:00' );
+		}
+		XeroLab::queue( 'invoice_create', array( 'timeout', 'timeout', 'timeout' ) );
+		$result = SyncJob::batch();
+		$this->assertSame( 'no_answer', $result['stopped'] );
+		$this->assertCount( 3, $this->invoice_posts() );
+		$this->assertSame( array( 'sending', 'sending', 'sending', 'waiting' ), array_map( array( $this, 'status' ), $ids ) );
+		$this->assertEqualsWithDelta( Clock::now() + 60, $this->next_action(), 2 );
+	}
+
+	public function test_sending_only_schedules_ten_minutes_after_sent_at(): void {
+		list( $id ) = $this->waiting();
+		XeroLab::queue( 'invoice_create', array( 'timeout' ) );
+		SyncJob::batch();
+		$this->assertSame( 'sending', $this->status( $id ) );
+		$sent = strtotime( Ledger::get( $id )['sent_at'] . ' UTC' );
+		$this->assertSame( $sent + 601, $this->next_action() );
+	}
+
+	public function test_an_order_that_left_the_trigger_status_is_skipped_without_a_call(): void {
+		list( $id, $order ) = $this->waiting();
+		$order->set_status( 'processing' );
+		$order->save();
+		SyncJob::batch();
+		$row = Ledger::get( $id );
+		$this->assertSame( 'skipped', $row['status'] );
+		$this->assertSame( 'status_changed', $row['reason'] );
+		$this->assertCount( 0, $this->invoice_posts() );
+	}
+
+	public function test_a_different_total_is_created_mismatch(): void {
+		list( $id ) = $this->waiting();
+		XeroLab::invoice_total( '52.00' );
+		SyncJob::batch();
+		$row = Ledger::get( $id );
+		$this->assertSame( 'created_mismatch', $row['status'] );
+		$this->assertSame( '52.0000', $row['xero_total'] );
+		$this->assertSame( '51.9800', $row['wc_total'] );
+	}
+
+	public function test_an_order_cancelled_before_the_answer_is_stored_gets_wc_change(): void {
+		list( $id, $order ) = $this->waiting();
+		add_filter(
+			'pre_http_request',
+			static function ( $pre, $args, $url ) use ( $order ) {
+				if ( str_contains( $url, '/Invoices' ) ) {
+					$fresh = wc_get_order( $order->get_id() );
+					$fresh->set_status( 'cancelled' );
+					$fresh->save();
+				}
+				return $pre;
+			},
+			0,
+			3
+		);
+		SyncJob::batch();
+		$this->assertSame( 'created', $this->status( $id ) );
+		$this->assertSame( 'cancelled', Ledger::get( $id )['wc_change'] );
+	}
+
+	public function test_a_contact_time_out_three_runs_fails_the_record_without_an_invoice(): void {
+		list( $id ) = $this->waiting();
+		XeroLab::queue( 'contacts', array( 'timeout', 'timeout', 'timeout' ) );
+		SyncJob::batch();
+		$this->assertSame( 'waiting', $this->status( $id ) );
+		SyncJob::batch();
+		SyncJob::batch();
+		$row = Ledger::get( $id );
+		$this->assertSame( 'failed', $row['status'] );
+		$this->assertSame( "Couldn't confirm the contact in Xero", $row['message'] );
+		$this->assertCount( 0, $this->invoice_posts() );
+	}
+
+	public function test_a_taken_lock_makes_no_call_and_schedules_one_run(): void {
+		$this->waiting();
+		Lock::acquire( 'sync', 600 );
+		$result = SyncJob::batch();
+		$this->assertSame( 'locked', $result['stopped'] );
+		$this->assertCount( 0, $this->invoice_posts() );
+		$this->assertSame( 1, $this->pending_count() );
+		$this->assertEqualsWithDelta( Clock::now() + 60, $this->next_action(), 2 );
+	}
+
+	public function test_a_changed_site_address_switches_syncing_off(): void {
+		$this->waiting();
+		Settings::update_state( array( 'siteurl' => 'https://elsewhere.example' ) );
+		SyncJob::batch();
+		$this->assertCount( 0, $this->invoice_posts() );
+		$this->assertFalse( Settings::sync_on() );
+		$this->assertNotEmpty( Settings::state()['address_changed_at'] );
+	}
+
+	public function test_nothing_unsafe_is_ever_sent(): void {
+		$this->waiting();
+		$this->waiting( '2026-02-01 00:00:00' );
+		XeroLab::queue( 'invoice_create', array( '500' ) );
+		SyncJob::batch();
+		SyncJob::batch();
+		$allowed = array( 'Type', 'Status', 'Contact', 'Date', 'DueDate', 'Reference', 'CurrencyCode', 'LineAmountTypes', 'LineItems' );
+		foreach ( $this->invoice_posts() as $post ) {
+			$this->assertEqualsCanonicalizing( $allowed, array_keys( json_decode( $post['json'], true ) ) );
+		}
+		foreach ( XeroLab::requests() as $r ) {
+			$this->assertContains( $r['method'], array( 'GET', 'POST' ) );
+			$this->assertDoesNotMatchRegularExpression( '#Invoices/#', $r['path'] );
+		}
+	}
+}

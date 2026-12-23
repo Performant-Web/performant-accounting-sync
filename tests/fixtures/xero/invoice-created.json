@@ -1,0 +1,7 @@
+{
+	"code": 200,
+	"headers": { "Content-Type": "application/json" },
+	"body": {"Invoices":[
+		{"InvoiceID":"{id}","InvoiceNumber":"{number}","Reference":"{reference}","Type":"ACCREC","Status":"DRAFT","Total":"{total}","Contact":{"ContactID":"{contact}"}}
+	]}
+}

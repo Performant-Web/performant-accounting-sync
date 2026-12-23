@@ -275,6 +275,17 @@ if ( ! function_exists( 'wc_get_orders' ) ) {
 	}
 
 	/**
+	 * Unschedule every matching action.
+	 *
+	 * @param string       $hook  Hook.
+	 * @param array<mixed> $args  Args.
+	 * @param string       $group Group.
+	 * @return void
+	 */
+	function as_unschedule_all_actions( $hook, $args = array(), $group = '' ) {
+	}
+
+	/**
 	 * Find Action Scheduler actions.
 	 *
 	 * @param array<string, mixed> $args   Query.

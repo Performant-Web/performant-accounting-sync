@@ -34,6 +34,7 @@ final class Plugin {
 		add_action( 'before_woocommerce_init', array( self::class, 'declare_woocommerce_compatibility' ) );
 
 		add_action( Jobs\ScanJob::HOOK, array( Jobs\ScanJob::class, 'batch' ) );
+		add_action( Jobs\Runner::SYNC_HOOK, array( Jobs\SyncJob::class, 'run' ) );
 
 		/**
 		 * Fires once the plugin has booted.
