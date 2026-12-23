@@ -19,11 +19,12 @@ use Performant\AccountingSync\Mapping;
 use Performant\AccountingSync\Settings;
 use Performant\AccountingSync\Xero\Client;
 use Performant\AccountingSync\Xero\Lists;
+use Performant\AccountingSync\Xero\Lookup;
 use Performant\AccountingSync\Xero\OAuth;
 
 /**
  * One batch of at most 20 calls, one at a time, under the lock. Every status change is a compare-and-set
- * through Ledger. Recovery of `sending` records and the lookup-first step are not here yet.
+ * through Ledger. Steps 1 and 2 (recovery, lookup first) run before step 3.
  */
 final class SyncJob {
 
@@ -33,6 +34,8 @@ final class SyncJob {
 	private const DAY_MARGIN  = 50;
 	private const MAX_CONTACT = 3;
 	private const MAX_SILENT  = 3;
+	private const MAX_LOOKUP  = 3;
+	private const RECOVER_AT  = 600;
 
 	/**
 	 * The perfacct_sync action.
@@ -116,13 +119,15 @@ final class SyncJob {
 		$started = Clock::now();
 		$calls   = 0;
 		$last    = 0;
+		$stopped = self::recover( $client, $tenant, $limit, $started, $calls, $last );
+		if ( null !== $stopped ) {
+			return self::outcome( $calls, $stopped );
+		}
 		foreach ( Ledger::waiting( $tenant, $limit ) as $row ) {
 			if ( $calls >= $limit || Runner::out_of_time( $started, self::SECS ) ) {
 				break;
 			}
-			$remaining = Settings::state()['day_remaining'] ?? null;
-			if ( is_numeric( $remaining ) && (int) $remaining <= self::DAY_MARGIN ) {
-				self::pause_until( self::next_reset() );
+			if ( self::day_spent() ) {
 				return self::outcome( $calls, 'day_limit' );
 			}
 			$stopped = self::send_one( $client, $tenant, $row, $calls, $last );
@@ -131,6 +136,18 @@ final class SyncJob {
 			}
 		}
 		return self::outcome( $calls, null );
+	}
+
+	/**
+	 * Is the day's allowance down to its margin? Then pause until the reset.
+	 */
+	private static function day_spent(): bool {
+		$remaining = Settings::state()['day_remaining'] ?? null;
+		if ( is_numeric( $remaining ) && (int) $remaining <= self::DAY_MARGIN ) {
+			self::pause_until( self::next_reset() );
+			return true;
+		}
+		return false;
 	}
 
 	/**
@@ -152,6 +169,12 @@ final class SyncJob {
 			Ledger::write( $id, $version, self::eligibility_changes( $answer ) );
 			return null;
 		}
+		$first = self::lookup_first( $client, $row, $order, $calls, $last );
+		if ( ! $first['go'] ) {
+			return $first['stop'];
+		}
+		$row     = $first['row'];
+		$version = (int) $row['version'];
 		self::pace( $last );
 		$contact = Contacts::resolve_shared( $client, $tenant );
 		// The map answers without a call; counting the first one anyway keeps the batch under its limit.
@@ -172,6 +195,24 @@ final class SyncJob {
 		if ( ! Ledger::write( $id, $version, $sending ) ) {
 			return null;
 		}
+		return self::post( $client, $tenant, $order, $row, $version + 1, $contact_id, $calls, $last );
+	}
+
+	/**
+	 * Step 5: the create, with the record's key, and its answer.
+	 *
+	 * @param Client               $client     Client.
+	 * @param string               $tenant     Organisation id.
+	 * @param \WC_Order            $order      The order.
+	 * @param array<string, mixed> $row        The record.
+	 * @param int                  $version    Version after `sending`.
+	 * @param string               $contact_id Xero contact id.
+	 * @param int                  $calls      Calls made so far (updated).
+	 * @param int                  $last       Time of the last call (updated).
+	 * @return string|null Why the batch must stop, or null.
+	 */
+	private static function post( Client $client, string $tenant, \WC_Order $order, array $row, int $version, string $contact_id, int &$calls, int &$last ): ?string {
+		$id = (int) $row['id'];
 		self::pace( $last );
 		++$calls;
 		$body            = InvoiceBuilder::build( $order )['body'];
@@ -186,7 +227,7 @@ final class SyncJob {
 				'record'          => $id,
 			)
 		);
-		return self::answered( $result, $row, $version + 1, $contact_id );
+		return self::answered( $result, $row, $version, $contact_id );
 	}
 
 	/**
@@ -220,7 +261,7 @@ final class SyncJob {
 	}
 
 	/**
-	 * An ok answer: created, or created_mismatch when the totals differ; wc_change from the order now.
+	 * An ok answer: the invoice becomes the record's entry.
 	 *
 	 * @param array<string, mixed> $result     The client's result.
 	 * @param array<string, mixed> $row        The record.
@@ -229,31 +270,51 @@ final class SyncJob {
 	 */
 	private static function store_created( array $result, array $row, int $version, string $contact_id ): void {
 		$invoice = (array) ( $result['data']['Invoices'][0] ?? array() );
-		$order   = wc_get_order( (int) $row['order_id'] );
-		$total   = Money::format( Money::parse( $invoice['Total'] ?? 0 ), 4 );
-		$expect  = $order instanceof \WC_Order ? Money::divide( Money::parse( $order->get_total() ), 100, 1 ) * 100 : 0;
-		$same    = Money::parse( $total ) === $expect;
-		$won     = Ledger::write(
+		$entry   = array(
+			'id'         => (string) ( $invoice['InvoiceID'] ?? '' ),
+			'number'     => (string) ( $invoice['InvoiceNumber'] ?? '' ),
+			'total'      => (string) ( $invoice['Total'] ?? '0' ),
+			'status'     => (string) ( $invoice['Status'] ?? '' ),
+			'contact_id' => $contact_id,
+		);
+		self::store_entry( $row, $version, $entry, 'created' );
+	}
+
+	/**
+	 * Store an entry Xero has: `created` (or `found_existing`), or `created_mismatch` when the totals differ.
+	 * `wc_change` comes from the order now.
+	 *
+	 * @param array<string, mixed> $row     The record.
+	 * @param int                  $version Version to write from.
+	 * @param array<string, mixed> $entry   id, number, total, status, contact_id.
+	 * @param string               $ok      Status when the totals agree.
+	 */
+	private static function store_entry( array $row, int $version, array $entry, string $ok ): void {
+		$order  = wc_get_order( (int) $row['order_id'] );
+		$total  = Money::format( Money::parse( $entry['total'] ), 4 );
+		$expect = $order instanceof \WC_Order ? Money::divide( Money::parse( $order->get_total() ), 100, 1 ) * 100 : 0;
+		$same   = Money::parse( $total ) === $expect;
+		$won    = Ledger::write(
 			(int) $row['id'],
 			$version,
 			array(
-				'status'          => $same ? 'created' : 'created_mismatch',
-				'xero_id'         => (string) ( $invoice['InvoiceID'] ?? '' ),
-				'xero_number'     => (string) ( $invoice['InvoiceNumber'] ?? '' ),
+				'status'          => $same ? $ok : 'created_mismatch',
+				'xero_id'         => (string) $entry['id'],
+				'xero_number'     => (string) $entry['number'],
 				'xero_total'      => $total,
-				'xero_status'     => (string) ( $invoice['Status'] ?? '' ),
-				'xero_contact_id' => $contact_id,
+				'xero_status'     => (string) $entry['status'],
+				'xero_contact_id' => (string) $entry['contact_id'],
 				'wc_change'       => Ledger::change_for( $order instanceof \WC_Order ? $order : false, $total ),
 			)
 		);
-		if ( $won ) {
+		if ( $won && 'created' === $ok ) {
 			/**
 			 * Fires when Xero has created the entry.
 			 *
 			 * @param int    $record_id The record.
 			 * @param string $xero_id   Xero's invoice id.
 			 */
-			do_action( 'perfacct_entry_created', (int) $row['id'], (string) ( $invoice['InvoiceID'] ?? '' ) );
+			do_action( 'perfacct_entry_created', (int) $row['id'], (string) $entry['id'] );
 		}
 	}
 
@@ -327,6 +388,220 @@ final class SyncJob {
 			return null;
 		}
 		return self::halt( $contact );
+	}
+
+	/**
+	 * Step 1: each `sending` record older than 10 minutes is looked up by its exact reference.
+	 *
+	 * @param Client $client  Client.
+	 * @param string $tenant  Organisation id.
+	 * @param int    $limit   Most calls.
+	 * @param int    $started Batch start.
+	 * @param int    $calls   Calls made so far (updated).
+	 * @param int    $last    Time of the last call (updated).
+	 * @return string|null Why the batch must stop, or null.
+	 */
+	private static function recover( Client $client, string $tenant, int $limit, int $started, int &$calls, int &$last ): ?string {
+		foreach ( Ledger::stale_sending( $tenant, Clock::now() - self::RECOVER_AT, $limit ) as $row ) {
+			if ( $calls >= $limit || Runner::out_of_time( $started, self::SECS ) ) {
+				break;
+			}
+			if ( self::day_spent() ) {
+				return 'day_limit';
+			}
+			$found   = self::look( $client, 'exact', $row, $calls, $last );
+			$stopped = self::recovered( $client, $tenant, $found, $row, $calls, $last );
+			if ( null !== $stopped ) {
+				return $stopped;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * What a recovery lookup's answer does to a `sending` record.
+	 *
+	 * @param Client               $client Client.
+	 * @param string               $tenant Organisation id.
+	 * @param array<string, mixed> $found  The lookup.
+	 * @param array<string, mixed> $row    The record.
+	 * @param int                  $calls  Calls made so far (updated).
+	 * @param int                  $last   Time of the last call (updated).
+	 * @return string|null Why the batch must stop, or null.
+	 */
+	private static function recovered( Client $client, string $tenant, array $found, array $row, int &$calls, int &$last ): ?string {
+		$version = (int) $row['version'];
+		switch ( $found['kind'] ) {
+			case 'match':
+				self::store_entry( $row, $version, $found['entry'], 'created' );
+				return null;
+			case 'none':
+				return self::send_again( $client, $tenant, $row, $calls, $last );
+			case 'unauthorized':
+			case 'forbidden':
+			case 'rate_limited':
+				return self::halt( $found );
+			default:
+				self::needs_check( $row, $version, $found );
+				return null;
+		}
+	}
+
+	/**
+	 * Recovery found nothing: if the record is still waiting, send it again with the same attempt and key.
+	 *
+	 * @param Client               $client Client.
+	 * @param string               $tenant Organisation id.
+	 * @param array<string, mixed> $row    The `sending` record.
+	 * @param int                  $calls  Calls made so far (updated).
+	 * @param int                  $last   Time of the last call (updated).
+	 * @return string|null Why the batch must stop, or null.
+	 */
+	private static function send_again( Client $client, string $tenant, array $row, int &$calls, int &$last ): ?string {
+		$id      = (int) $row['id'];
+		$version = (int) $row['version'];
+		$order   = wc_get_order( (int) $row['order_id'] );
+		$answer  = Eligibility::order( (int) $row['order_id'] );
+		if ( 'waiting' !== $answer['status'] || ! $order instanceof \WC_Order ) {
+			Ledger::write( $id, $version, self::eligibility_changes( $answer ) );
+			return null;
+		}
+		if ( ! Ledger::write( $id, $version, array( 'sent_at' => Clock::mysql() ) ) ) {
+			return null;
+		}
+		return self::post( $client, $tenant, $order, $row, $version + 1, (string) $row['xero_contact_id'], $calls, $last );
+	}
+
+	/**
+	 * Step 2: a record to look up first is looked up by reference, then by label, before its contact step.
+	 *
+	 * @param Client               $client Client.
+	 * @param array<string, mixed> $row    The waiting record.
+	 * @param \WC_Order            $order  The order.
+	 * @param int                  $calls  Calls made so far (updated).
+	 * @param int                  $last   Time of the last call (updated).
+	 * @return array{go:bool,stop:?string,row:array<string,mixed>}
+	 */
+	private static function lookup_first( Client $client, array $row, \WC_Order $order, int &$calls, int &$last ): array {
+		$go = array(
+			'go'   => true,
+			'stop' => null,
+			'row'  => $row,
+		);
+		if ( ! self::needs_lookup( $row, $order ) ) {
+			return $go;
+		}
+		$found = self::look( $client, 'exact', $row, $calls, $last );
+		if ( 'none' === $found['kind'] ) {
+			$found = self::look( $client, 'by_label', $row, $calls, $last );
+		}
+		$version = (int) $row['version'];
+		$stop    = null;
+		switch ( $found['kind'] ) {
+			case 'none':
+				$changes = array(
+					'lookup_first'  => 0,
+					'label_checked' => 1,
+					'lookup_fails'  => 0,
+				);
+				if ( Ledger::write( (int) $row['id'], $version, $changes ) ) {
+					$go['row'] = array_merge( $row, $changes, array( 'version' => $version + 1 ) );
+					return $go;
+				}
+				break;
+			case 'match':
+				self::store_entry( $row, $version, $found['entry'], 'found_existing' );
+				break;
+			case 'unauthorized':
+			case 'forbidden':
+			case 'rate_limited':
+				$stop = self::halt( $found );
+				break;
+			case 'no_answer':
+				self::lookup_unanswered( $row, $version );
+				break;
+			default:
+				self::needs_check( $row, $version, $found );
+		}
+		$go['go']   = false;
+		$go['stop'] = $stop;
+		return $go;
+	}
+
+	/**
+	 * Does the record have to be looked up before its first send?
+	 *
+	 * @param array<string, mixed> $row   The record.
+	 * @param \WC_Order            $order The order.
+	 */
+	private static function needs_lookup( array $row, \WC_Order $order ): bool {
+		if ( 1 === (int) $row['lookup_first'] ) {
+			return true;
+		}
+		$installed = (string) get_option( 'perfacct_installed_at', '' );
+		$created   = $order->get_date_created();
+		return 1 === (int) $row['attempt'] && 0 === (int) $row['label_checked'] && '' !== $installed && null !== $created
+			&& $created->getTimestamp() < self::time_of( $installed );
+	}
+
+	/**
+	 * One counted, paced lookup.
+	 *
+	 * @param Client               $client Client.
+	 * @param string               $how    exact or by_label.
+	 * @param array<string, mixed> $row    The record.
+	 * @param int                  $calls  Calls made so far (updated).
+	 * @param int                  $last   Time of the last call (updated).
+	 * @return array<string, mixed>
+	 */
+	private static function look( Client $client, string $how, array $row, int &$calls, int &$last ): array {
+		self::pace( $last );
+		++$calls;
+		return 'exact' === $how ? Lookup::exact( $client, $row ) : Lookup::by_label( $client, $row );
+	}
+
+	/**
+	 * A lookup-first call without a definite answer: wait, and give up to `needs_check` at the third.
+	 *
+	 * @param array<string, mixed> $row     The record.
+	 * @param int                  $version Version read.
+	 */
+	private static function lookup_unanswered( array $row, int $version ): void {
+		$fails = (int) $row['lookup_fails'] + 1;
+		if ( $fails >= self::MAX_LOOKUP ) {
+			self::needs_check( $row, $version, array( 'kind' => 'no_answer' ) );
+			return;
+		}
+		Ledger::write(
+			(int) $row['id'],
+			$version,
+			array(
+				'lookup_fails' => $fails,
+				'message'      => 'Check in Xero pending',
+			)
+		);
+	}
+
+	/**
+	 * Park a record as `needs_check` with the text for the lookup's answer.
+	 *
+	 * @param array<string, mixed> $row     The record.
+	 * @param int                  $version Version read.
+	 * @param array<string, mixed> $found   The lookup.
+	 */
+	private static function needs_check( array $row, int $version, array $found ): void {
+		$several = in_array( $found['kind'], array( 'several', 'untrusted' ), true );
+		$message = $several
+			? sprintf( 'Xero has %d entries starting with %s; check them', (int) $found['count'], Lookup::label( $row ) )
+			: sprintf( "Couldn't check Xero for %s", (string) $row['reference'] );
+		Ledger::write(
+			(int) $row['id'],
+			$version,
+			array(
+				'status'  => 'needs_check',
+				'message' => $message,
+			)
+		);
 	}
 
 	/**

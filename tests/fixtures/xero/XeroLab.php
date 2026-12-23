@@ -12,6 +12,8 @@ namespace Performant\AccountingSync\Tests;
 use Performant\AccountingSync\Core\Clock;
 use WP_Error;
 
+require_once __DIR__ . '/LabCrash.php';
+
 /**
  * Static, so PHPUnit and the e2e mu-plugin share one implementation. In PHPUnit the state lives in
  * a static; with start( true ) (the mu-plugin) it lives in the option `perfacct_lab` and every request
@@ -36,6 +38,7 @@ final class XeroLab {
 		'GET /api.xro/2.0/Contacts'     => 'contacts',
 		'POST /api.xro/2.0/Contacts'    => 'contact_create',
 		'POST /api.xro/2.0/Invoices'    => 'invoice_create',
+		'GET /api.xro/2.0/Invoices'     => 'invoice_list',
 	);
 
 	private const FILES = array(
@@ -201,6 +204,9 @@ final class XeroLab {
 		}
 
 		$query = self::query_of( $url );
+		if ( 'invoice_list' === $route && str_contains( (string) ( $query['where'] ?? '' ), '.StartsWith(' ) ) {
+			$route = 'invoice_label';
+		}
 		$json          = json_decode( is_string( $args['body'] ?? null ) ? $args['body'] : '', true );
 		self::$request = array(
 			'query' => $query,
@@ -252,6 +258,9 @@ final class XeroLab {
 		if ( 'invoice_create' === $route ) {
 			return self::invoice( $host, $state );
 		}
+		if ( 'invoice_list' === $route || 'invoice_label' === $route ) {
+			return self::invoices( $host, $state );
+		}
 		return self::from_file( self::FILES[ $route ], $host, $state );
 	}
 
@@ -265,7 +274,8 @@ final class XeroLab {
 	 */
 	private static function invoice( string $host, array $state ): array {
 		$key = self::$request['key'];
-		if ( '' !== $key && isset( $state['idem'][ $key ] ) ) {
+		self::maybe_crash( 'after_sending' );
+		if ( '' !== $key && isset( $state['idem'][ $key ] ) && empty( $state['ignore_idempotency'] ) ) {
 			return self::invoice_answer( $state['idem'][ $key ], $host, $state );
 		}
 		$json   = self::$request['json'];
@@ -280,13 +290,135 @@ final class XeroLab {
 			'{reference}' => (string) ( $json['Reference'] ?? '' ),
 			'{total}'     => number_format( ( $state['total_override'] ?? null ) ?? $cents / 100, 2, '.', '' ),
 			'{contact}'   => (string) ( $json['Contact']['ContactID'] ?? '' ),
+			'{status}'    => 'DRAFT',
 		);
 		$state['invoices'][] = $invoice;
 		if ( '' !== $key ) {
 			$state['idem'][ $key ] = $invoice;
 		}
 		self::save( $state );
+		self::maybe_crash( 'after_answer' );
 		return self::invoice_answer( $invoice, $host, $state );
+	}
+
+	/**
+	 * GET Invoices: every stored invoice (whatever its status) whose Reference passes the where filter.
+	 * Filters: `Reference=="<text>"` and `Reference.StartsWith("<text>")`, with `\"` and `\\` escapes.
+	 *
+	 * @param string               $host  Request host.
+	 * @param array<string, mixed> $state The lab's state.
+	 * @return array<string, mixed>
+	 */
+	private static function invoices( string $host, array $state ): array {
+		$where = (string) ( self::$request['query']['where'] ?? '' );
+		$text  = '((?:[^"\\\\]|\\\\.)*)';
+		$exact = 1 === preg_match( '/^Reference=="' . $text . '"$/', $where, $m );
+		$start = ! $exact && 1 === preg_match( '/^Reference\.StartsWith\("' . $text . '"\)$/', $where, $m );
+		if ( ! $exact && ! $start ) {
+			return self::from_file( 'error-400.json', $host, $state );
+		}
+		$needle = preg_replace( '/\\\\(.)/', '$1', $m[1] );
+		$found  = array();
+		foreach ( (array) ( $state['invoices'] ?? array() ) as $invoice ) {
+			$ref = $invoice['{reference}'];
+			if ( $exact ? $ref === $needle : str_starts_with( $ref, $needle ) ) {
+				$found[] = array(
+					'InvoiceID'     => $invoice['{id}'],
+					'InvoiceNumber' => $invoice['{number}'],
+					'Reference'     => $ref,
+					'Type'          => 'ACCREC',
+					'Status'        => $invoice['{status}'] ?? 'DRAFT',
+					'Total'         => $invoice['{total}'],
+					'Contact'       => array( 'ContactID' => $invoice['{contact}'] ),
+				);
+			}
+		}
+		return self::answer( 200, array( 'Invoices' => $found ), $host, $state );
+	}
+
+	/**
+	 * Plant an invoice in the lab (another installation's, deleted, hand-typed).
+	 *
+	 * @param string $reference Its Reference.
+	 * @param string $total     Its total, e.g. 51.98.
+	 * @param string $status    Its Status, e.g. AUTHORISED or DELETED.
+	 */
+	public static function seed_invoice( string $reference, string $total, string $status = 'DRAFT' ): void {
+		$state               = self::load();
+		$number              = count( $state['invoices'] ?? array() ) + 1;
+		$state['invoices'][] = array(
+			'{id}'        => sprintf( 'a0000000-0000-4000-8000-%012d', $number ),
+			'{number}'    => 'INV-' . $number,
+			'{reference}' => $reference,
+			'{total}'     => number_format( (float) $total, 2, '.', '' ),
+			'{contact}'   => '',
+			'{status}'    => $status,
+		);
+		self::save( $state );
+	}
+
+	/**
+	 * Every invoice the lab holds: reference, status, total.
+	 *
+	 * @return array<int, array<string, string>>
+	 */
+	public static function invoices_held(): array {
+		$out = array();
+		foreach ( (array) ( self::load()['invoices'] ?? array() ) as $invoice ) {
+			$out[] = array(
+				'reference' => $invoice['{reference}'],
+				'status'    => $invoice['{status}'] ?? 'DRAFT',
+				'total'     => $invoice['{total}'],
+			);
+		}
+		return $out;
+	}
+
+	/**
+	 * Switch off Xero's Idempotency-Key handling: a repeated key then creates a second invoice.
+	 *
+	 * @param bool $ignore Ignore the key.
+	 */
+	public static function ignore_idempotency( bool $ignore ): void {
+		$state                       = self::load();
+		$state['ignore_idempotency'] = $ignore;
+		self::save( $state );
+	}
+
+	/**
+	 * Throw a LabCrash once at a named point, as a dead PHP process would.
+	 *
+	 * @param string $point after_sending (the POST arrives, nothing stored), after_answer (stored, no answer returned) or after_record (the record is written).
+	 */
+	public static function crash_at( string $point ): void {
+		if ( 'after_record' === $point ) {
+			add_action(
+				'perfacct_entry_created',
+				static function () {
+					remove_all_actions( 'perfacct_entry_created' );
+					throw new LabCrash( 'after_record' );
+				}
+			);
+			return;
+		}
+		$state          = self::load();
+		$state['crash'] = $point;
+		self::save( $state );
+	}
+
+	/**
+	 * Throw the pending crash if it is for this point.
+	 *
+	 * @param string $point The point reached.
+	 * @throws LabCrash When the crash is set for it.
+	 */
+	private static function maybe_crash( string $point ): void {
+		$state = self::load();
+		if ( ( $state['crash'] ?? '' ) === $point ) {
+			$state['crash'] = '';
+			self::save( $state );
+			throw new LabCrash( esc_html( $point ) );
+		}
 	}
 
 	/**
