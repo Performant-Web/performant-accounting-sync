@@ -30,6 +30,7 @@ Xero's [terms of use](https://www.xero.com/legal/terms/) and [privacy notice](ht
 * In development. Refunds: the refund eligibility table decides waiting, waiting for its order, skipped or needs-attention.
 * In development. Refunds: a refund is built into the exact draft credit note (CreditNoteBuilder), ready to send.
 * In development. Recording: orders are recorded when they reach the trigger status, and changes to an order already in Xero are flagged.
+* In development. The Mapping and preview tab's preview: the exact draft invoice for one order (no call to Xero), the fields that would leave the site, Switch syncing on and off, and Looks right, confirm; REST `GET /preview`, `POST /sync-on`, `POST /sync-off` and `POST /confirm`; a status line while syncing is on and nothing is confirmed.
 * In development. Sending: waiting orders go to Xero as draft invoices, one at a time, with the sending state, pacing and pauses.
 * In development. Sending: a record whose shared contact is already known is sent without waiting, so a batch sends up to 20 invoices.
 * In development. Recovery: an order left in the sending state is looked up in Xero by its reference before it is ever sent again, and orders from before the installation are looked up by reference and label first.

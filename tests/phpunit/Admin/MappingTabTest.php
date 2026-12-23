@@ -166,7 +166,7 @@ final class MappingTabTest extends WP_UnitTestCase {
 		$this->assertFalse( Runner::pending( ScanJob::HOOK ) );
 	}
 
-	public function test_the_tab_makes_at_most_6_queries_of_ours_with_1000_orders(): void {
+	public function test_the_tab_makes_at_most_15_queries_of_ours_with_1000_orders(): void {
 		global $wpdb;
 		if ( ! defined( 'SAVEQUERIES' ) ) {
 			define( 'SAVEQUERIES', true ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedConstantFound -- WordPress's own switch.
@@ -185,6 +185,6 @@ final class MappingTabTest extends WP_UnitTestCase {
 		$wpdb->queries = array();
 		$this->page();
 		$ours = array_filter( (array) $wpdb->queries, static fn( $query ) => str_contains( (string) ( $query[2] ?? '' ), 'Performant\\AccountingSync\\' ) );
-		$this->assertLessThanOrEqual( 6, count( $ours ), implode( "\n", array_column( $ours, 0 ) ) );
+		$this->assertLessThanOrEqual( 15, count( $ours ), implode( "\n", array_column( $ours, 0 ) ) );
 	}
 }

@@ -43,6 +43,10 @@
 		if ( confirmText && ! window.confirm( confirmText ) ) {
 			return;
 		}
+		const order = element.getAttribute( 'data-perfacct-order' );
+		if ( order ) {
+			data = { order: parseInt( order, 10 ) };
+		}
 		element.setAttribute( 'aria-busy', 'true' );
 		window.wp
 			.apiFetch( { path: NAMESPACE + route, method, data } )

@@ -376,6 +376,32 @@ final class Ledger {
 	}
 
 	/**
+	 * The order of the tenant's oldest `waiting` or `needs_mapping` order record, for the preview (F3).
+	 *
+	 * @param string $tenant_id Xero tenant id.
+	 */
+	public static function oldest_to_preview( string $tenant_id ): ?int {
+		global $wpdb;
+		$old = $wpdb->suppress_errors( true );
+		$id  = $wpdb->get_var( $wpdb->prepare( 'SELECT doc_id FROM `' . Lifecycle::records_table() . "` WHERE tenant_id = %s AND doc_type = 'order' AND status IN ('waiting','needs_mapping') ORDER BY doc_date ASC, id ASC LIMIT 1", $tenant_id ) );
+		$wpdb->suppress_errors( $old );
+		return null === $id ? null : (int) $id;
+	}
+
+	/**
+	 * How many order and refund records of the tenant wait to be sent or mapped (header line 7).
+	 *
+	 * @param string $tenant_id Xero tenant id.
+	 */
+	public static function count_waiting( string $tenant_id ): int {
+		global $wpdb;
+		$old = $wpdb->suppress_errors( true );
+		$n   = $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM `' . Lifecycle::records_table() . "` WHERE tenant_id = %s AND status IN ('waiting','needs_mapping')", $tenant_id ) );
+		$wpdb->suppress_errors( $old );
+		return (int) $n;
+	}
+
+	/**
 	 * The oldest `sent_at` among a tenant's sending records.
 	 *
 	 * @param string $tenant_id Xero tenant id.

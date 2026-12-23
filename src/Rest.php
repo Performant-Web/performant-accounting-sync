@@ -8,6 +8,7 @@
 namespace Performant\AccountingSync;
 
 use Performant\AccountingSync\Admin\SettingsTab;
+use Performant\AccountingSync\Admin\Preview;
 use Performant\AccountingSync\Jobs\Runner;
 use Performant\AccountingSync\Jobs\ScanJob;
 use Performant\AccountingSync\Xero\Lists;
@@ -102,6 +103,10 @@ final class Rest {
 				'keep_data'           => array( 'type' => array( 'string', 'boolean' ) ),
 			)
 		);
+		self::route( 'GET', '/preview', array( self::class, 'preview' ), array( 'order' => array( 'type' => 'integer' ) ) );
+		self::route( 'POST', '/sync-on', array( self::class, 'sync_on' ) );
+		self::route( 'POST', '/sync-off', array( self::class, 'sync_off' ) );
+		self::route( 'POST', '/confirm', array( self::class, 'confirm' ), array( 'order' => array( 'type' => 'integer' ) ) );
 		self::route( 'GET', '/status', array( self::class, 'status' ) );
 	}
 
@@ -185,6 +190,116 @@ final class Rest {
 			'saved'                => true,
 			'confirmation_cleared' => $result['confirmation_cleared'],
 		);
+	}
+
+	/**
+	 * GET /preview?order=<id>: the entry the plugin would send. No outside call, no write.
+	 *
+	 * @param WP_REST_Request $request The request.
+	 * @return array<string, mixed>|WP_Error
+	 */
+	public static function preview( WP_REST_Request $request ) {
+		$ready = self::ready_tenant();
+		if ( is_wp_error( $ready ) ) {
+			return $ready;
+		}
+		$typed = (int) $request->get_param( 'order' );
+		$data  = Preview::resolve( $typed );
+		if ( null !== $data ) {
+			return $data;
+		}
+		if ( $typed > 0 ) {
+			return self::no_order();
+		}
+		return array(
+			'empty' => true,
+			'text'  => Preview::empty_text(),
+		);
+	}
+
+	/**
+	 * POST /sync-on: switch syncing on (F3). Nothing is sent until a preview is confirmed.
+	 *
+	 * @return array{sync_on:bool,start_date:string}|WP_Error
+	 */
+	public static function sync_on() {
+		$ready = self::ready_tenant();
+		if ( is_wp_error( $ready ) ) {
+			return $ready;
+		}
+		$settings = Settings::get();
+		if ( '' === (string) $settings['account_sales'] || '' === (string) $settings['tax_none'] ) {
+			return self::error( 'perfacct_mapping_incomplete', __( 'Choose the sales account and the rate for lines with no tax first.', 'performant-accounting-sync-for-woocommerce' ), 409 );
+		}
+		Settings::set_sync_on( true );
+		if ( '' === (string) $settings['start_date'] ) {
+			$settings = Settings::update( array( 'start_date' => wp_date( 'Y-m-d' ) ) );
+		}
+		return array(
+			'sync_on'    => true,
+			'start_date' => (string) $settings['start_date'],
+		);
+	}
+
+	/**
+	 * POST /sync-off: stop recording and sending; the start date and the confirmation stay.
+	 *
+	 * @return array{sync_on:bool}
+	 */
+	public static function sync_off(): array {
+		Settings::set_sync_on( false );
+		return array( 'sync_on' => false );
+	}
+
+	/**
+	 * POST /confirm: store the confirmation for the mapping as it is, when this order's entry is complete and equal.
+	 *
+	 * @param WP_REST_Request $request The request.
+	 * @return array{confirmed:bool}|WP_Error
+	 */
+	public static function confirm( WP_REST_Request $request ) {
+		$ready = self::ready_tenant();
+		if ( is_wp_error( $ready ) ) {
+			return $ready;
+		}
+		$order = wc_get_order( (int) $request->get_param( 'order' ) );
+		if ( ! $order instanceof \WC_Order ) {
+			return self::no_order();
+		}
+		$built = \Performant\AccountingSync\Builder\InvoiceBuilder::build( $order );
+		if ( $built['missing'] ) {
+			return self::error( 'perfacct_mapping_incomplete', __( 'Map the tax rates and accounts used by this order first.', 'performant-accounting-sync-for-woocommerce' ), 409 );
+		}
+		if ( ! $built['equal'] ) {
+			return self::error( 'perfacct_totals_differ', __( "The entry's total differs from the order's, so this order can't be confirmed.", 'performant-accounting-sync-for-woocommerce' ), 409 );
+		}
+		Settings::update(
+			array(
+				'confirmed_at'   => Core\Clock::mysql(),
+				'confirmed_hash' => Mapping::hash(),
+			)
+		);
+		return array( 'confirmed' => true );
+	}
+
+	/**
+	 * The connected tenant when its lists are read, else the 409.
+	 *
+	 * @return array{id:string,name:string}|WP_Error
+	 */
+	private static function ready_tenant() {
+		$tenant = OAuth::tenant();
+		if ( null === $tenant || ! Lists::ready( $tenant['id'] ) ) {
+			return self::error( 'perfacct_not_connected', __( 'Connect to Xero first.', 'performant-accounting-sync-for-woocommerce' ), 409 );
+		}
+		return $tenant;
+	}
+
+	/**
+	 * The 404 for an order id that is not an order.
+	 */
+	private static function no_order(): WP_Error {
+		return self::error( 'perfacct_not_found', __( 'No order with that ID.', 'performant-accounting-sync-for-woocommerce' ), 404 );
 	}
 
 	/**

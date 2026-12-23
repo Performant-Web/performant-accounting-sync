@@ -31,6 +31,9 @@ if ( 'make' === $perfacct_mode ) {
 		$perfacct_order = new WC_Order();
 		$perfacct_item  = new WC_Order_Item_Product();
 		$perfacct_item->set_name( 'E2E product' );
+		$perfacct_item->set_quantity( 1 );
+		$perfacct_item->set_subtotal( '10.00' );
+		$perfacct_item->set_total( '10.00' );
 		$perfacct_item->set_taxes(
 			array(
 				'total'    => array( $perfacct_rate => '1.30' ),
@@ -38,6 +41,8 @@ if ( 'make' === $perfacct_mode ) {
 			)
 		);
 		$perfacct_order->add_item( $perfacct_item );
+		$perfacct_order->set_cart_tax( '1.30' );
+		$perfacct_order->set_total( '11.30' );
 		$perfacct_order->set_status( 'completed' );
 		$perfacct_order->set_date_created( time() - DAY_IN_SECONDS );
 		$perfacct_orders[] = $perfacct_order->save();
