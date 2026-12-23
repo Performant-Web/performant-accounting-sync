@@ -1,0 +1,449 @@
+<?php
+/**
+ * Watcher tests: recording, re-evaluation, wc_change and the site-address stop.
+ *
+ * @package Performant\AccountingSync
+ */
+
+namespace Performant\AccountingSync\Tests;
+
+use Performant\AccountingSync\Jobs\Runner;
+use Performant\AccountingSync\Ledger;
+use Performant\AccountingSync\Lifecycle;
+use Performant\AccountingSync\Settings;
+use Performant\AccountingSync\Watcher;
+use Performant\AccountingSync\Tests\Builder\BuilderCase;
+
+require_once __DIR__ . '/Builder/BuilderCase.php';
+
+// phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- Tests use our own table.
+
+/**
+ * Covers Watcher through real order saves, with the lab lists cached (base currency CAD).
+ */
+class WatcherTest extends BuilderCase {
+
+	public function set_up(): void {
+		parent::set_up();
+		remove_filter( 'query', array( $this, '_create_temporary_tables' ) );
+		remove_filter( 'query', array( $this, '_drop_temporary_tables' ) );
+		global $wpdb;
+		// DDL commits the test transaction, which would leak orders: create the table only when it is missing.
+		if ( ! $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', Lifecycle::records_table() ) ) ) {
+			Lifecycle::install();
+		}
+		$wpdb->query( 'DELETE FROM `' . Lifecycle::records_table() . '`' );
+		// Items left committed by earlier DDL would join a new order that reuses their id.
+		$wpdb->query( "DELETE FROM {$wpdb->prefix}woocommerce_order_items" );
+		$lists                 = (array) Settings::cache()['lists'];
+		$lists['organisation'] = array(
+			'name'          => 'Lab Co',
+			'base_currency' => 'CAD',
+		);
+		Settings::update_cache( array( 'lists' => $lists ) );
+		Settings::update_state(
+			array(
+				'tenant_id' => 't1',
+				'siteurl'   => get_option( 'siteurl' ),
+			)
+		);
+		Settings::set_sync_on( true );
+		as_unschedule_all_actions( Runner::SYNC_HOOK, null, Runner::GROUP );
+	}
+
+	/**
+	 * Order #1001 of the Eligibility tests: a mug line and taxed shipping, totals equal.
+	 *
+	 * @param string $status   Status.
+	 * @param string $currency Currency.
+	 */
+	private function make( string $status = 'completed', string $currency = 'CAD' ): \WC_Order {
+		$ship = new \WC_Order_Item_Shipping();
+		$ship->set_method_title( 'Flat rate' );
+		$ship->set_total( '10.00' );
+		$ship->set_taxes( array( 'total' => array( 4 => '1.30' ) ) );
+		$order = $this->order( array( $this->product_item( 'Blue Mug', 3, '36', array( 4 => '4.68' ) ), $ship ), '4.68', '51.98' );
+		$order->set_shipping_tax( '1.30' );
+		$order->set_currency( $currency );
+		$order->set_status( $status );
+		$order->save();
+		Watcher::forget_new();
+		return $order;
+	}
+
+	public function tear_down(): void {
+		remove_filter( 'query', array( $this, 'count_query' ) );
+		parent::tear_down();
+	}
+
+	/**
+	 * Order storage: HPOS on and off (SPEC §11).
+	 *
+	 * @return array<string, array{bool}>
+	 */
+	public static function storage(): array {
+		return array(
+			'hpos'  => array( true ),
+			'posts' => array( false ),
+		);
+	}
+
+	private function use_hpos( bool $on ): void {
+		// A filter, not update_option: WooCommerce's handlers for that option would commit the test transaction.
+		add_filter( 'pre_option_woocommerce_custom_orders_table_enabled', static fn() => $on ? 'yes' : 'no' );
+		add_filter( 'pre_option_woocommerce_custom_orders_table_data_sync_enabled', static fn() => 'no' );
+		$this->assertSame( $on, \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled() );
+	}
+
+	/**
+	 * Queries whose caller (the frame that called $wpdb) is in the plugin's src/.
+	 *
+	 * @var int
+	 */
+	private int $ours = 0;
+
+	/**
+	 * The query filter: count the query when our code called $wpdb.
+	 *
+	 * @param string $query SQL.
+	 */
+	public function count_query( $query ) {
+		// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- The per-caller query counter.
+		foreach ( debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS ) as $frame ) {
+			$file = $frame['file'] ?? '';
+			if ( '' === $file || str_ends_with( $file, 'class-wpdb.php' ) || str_contains( $file, '/wp-includes/class-wp-hook.php' ) || str_contains( $file, '/wp-includes/plugin.php' ) || __FILE__ === $file ) {
+				continue;
+			}
+			if ( str_starts_with( $file, dirname( PERFACCT_FILE ) . '/src/' ) ) {
+				++$this->ours;
+			}
+			break;
+		}
+		return $query;
+	}
+
+	private function count_ours(): void {
+		$this->ours = 0;
+		add_filter( 'query', array( $this, 'count_query' ) );
+	}
+
+	private function counted(): int {
+		remove_filter( 'query', array( $this, 'count_query' ) );
+		return $this->ours;
+	}
+
+	private function trash( \WC_Order $order ): void {
+		if ( \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled() ) {
+			$id = $order->get_id();
+			$order->delete( false );
+			// WC_Order::delete() sets the object's id to 0, even for the trash.
+			$order->set_id( $id );
+		} else {
+			// The classic order list's path: wp_trash_post alone, without woocommerce_trash_order.
+			wp_trash_post( $order->get_id() );
+		}
+	}
+
+	private function untrash( \WC_Order $order ): void {
+		if ( \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled() ) {
+			wc_get_order( $order->get_id() )->untrash();
+		} else {
+			wp_untrash_post( $order->get_id() );
+		}
+	}
+
+	private function outbound(): \Closure {
+		$calls = 0;
+		add_filter(
+			'pre_http_request',
+			static function ( $pre ) use ( &$calls ) {
+				++$calls;
+				return $pre;
+			}
+		);
+		return static function () use ( &$calls ): int {
+			return $calls;
+		};
+	}
+
+	private function row( int $order_id, string $tenant = 't1' ): ?array {
+		return Ledger::find( $tenant, 'order', $order_id );
+	}
+
+	private function pending(): int {
+		$args = array(
+			'hook'     => Runner::SYNC_HOOK,
+			'group'    => Runner::GROUP,
+			'status'   => \ActionScheduler_Store::STATUS_PENDING,
+			'per_page' => -1,
+		);
+		return count( as_get_scheduled_actions( $args, 'ids' ) );
+	}
+
+	/**
+	 * Insert a record of Xero's, as a send would leave it.
+	 *
+	 * @param int    $order_id Order id.
+	 * @param string $tenant   Tenant id.
+	 */
+	private function created_row( int $order_id, string $tenant = 't1' ): int {
+		$res = Ledger::insert(
+			array(
+				'tenant_id'  => $tenant,
+				'doc_type'   => 'order',
+				'doc_id'     => $order_id,
+				'order_id'   => $order_id,
+				'doc_number' => (string) $order_id,
+				'doc_date'   => '2026-01-01 00:00:00',
+				'wc_total'   => '51.9800',
+				'currency'   => 'CAD',
+				'reference'  => 'WC-' . $order_id,
+				'status'     => 'waiting',
+				'reason'     => null,
+			)
+		);
+		$set = array(
+			'status'      => 'created',
+			'xero_total'  => '51.9800',
+			'wc_change'   => 'status',
+			'resolved_at' => '2026-01-02 00:00:00',
+			'resolved_by' => 1,
+		);
+		Ledger::write( $res['id'], 0, $set );
+		return $res['id'];
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_completed_order_is_recorded_once_and_one_action_scheduled( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$order = $this->make( 'processing' );
+		$http  = $this->outbound();
+		$this->count_ours();
+		$before = time();
+		$order->set_status( 'completed' );
+		$order->save();
+		$this->assertLessThanOrEqual( 8, $this->counted() );
+		$this->assertSame( 0, $http() );
+		$row = $this->row( $order->get_id() );
+		$this->assertSame( 'waiting', $row['status'] );
+		$next = as_next_scheduled_action( Runner::SYNC_HOOK, null, Runner::GROUP );
+		$this->assertGreaterThanOrEqual( $before + 60, $next );
+		$this->assertLessThanOrEqual( time() + 60, $next );
+		$this->assertSame( Ledger::reference( $order ), $row['reference'] );
+		$this->assertSame( 1, $this->pending() );
+		$order->set_status( 'processing' );
+		$order->save();
+		$order->set_status( 'completed' );
+		$order->save();
+		$this->assertCount( 1, Ledger::for_order( $order->get_id() ) );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_three_orders_three_records_one_action( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		foreach ( range( 1, 3 ) as $i ) {
+			$this->assertSame( 'waiting', $this->row( $this->make()->get_id() )['status'] );
+		}
+		$this->assertSame( 1, $this->pending() );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_nothing_recorded_when_not_connected_or_off( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		Settings::set_sync_on( false );
+		$this->assertNull( $this->row( $this->make()->get_id() ) );
+		Settings::set_sync_on( true );
+		Settings::update_state( array( 'tenant_id' => '' ) );
+		$this->assertNull( $this->row( $this->make()->get_id() ) );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_site_address_change_stops_syncing_once( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		Settings::update_state( array( 'siteurl' => 'https://old.example' ) );
+		$this->assertNull( $this->row( $this->make()->get_id() ) );
+		$this->assertFalse( Settings::sync_on() );
+		$at = Settings::state()['address_changed_at'];
+		$this->assertNotEmpty( $at );
+		Settings::set_sync_on( true );
+		\Performant\AccountingSync\Core\Clock::set_offset( 100 );
+		$this->assertNull( $this->row( $this->make()->get_id() ) );
+		$this->assertSame( $at, Settings::state()['address_changed_at'] );
+		\Performant\AccountingSync\Core\Clock::reset();
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_foreign_currency_is_skipped_and_not_scheduled( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$row = $this->row( $this->make( 'completed', 'USD' )->get_id() );
+		$this->assertSame( array( 'skipped', 'currency' ), array( $row['status'], $row['reason'] ) );
+		$this->assertSame( 0, $this->pending() );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_skipped_record_returns_to_waiting_when_order_completes_again( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$order = $this->make();
+		$row   = $this->row( $order->get_id() );
+		$skip  = array(
+			'status' => 'skipped',
+			'reason' => 'status_changed',
+		);
+		Ledger::write( (int) $row['id'], (int) $row['version'], $skip );
+		as_unschedule_all_actions( Runner::SYNC_HOOK, null, Runner::GROUP );
+		$order->set_status( 'on-hold' );
+		$order->save();
+		$order->set_status( 'completed' );
+		$order->save();
+		$this->assertSame( 'waiting', $this->row( $order->get_id() )['status'] );
+		$this->assertSame( 1, $this->pending() );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_deleted_skip_returns_to_waiting_on_untrash( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$order = $this->make();
+		$row   = $this->row( $order->get_id() );
+		$skip  = array(
+			'status' => 'skipped',
+			'reason' => 'deleted',
+		);
+		Ledger::write( (int) $row['id'], (int) $row['version'], $skip );
+		as_unschedule_all_actions( Runner::SYNC_HOOK, null, Runner::GROUP );
+		$this->trash( $order );
+		$this->untrash( $order );
+		$this->assertSame( 'completed', wc_get_order( $order->get_id() )->get_status() );
+		$this->assertSame( 'waiting', $this->row( $order->get_id() )['status'] );
+		$this->assertSame( 1, $this->pending() );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_total_edit_sets_wc_change_and_edit_back_clears_it( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$order = $this->make();
+		$id    = $this->created_row( $order->get_id() );
+		$http  = $this->outbound();
+		$this->count_ours();
+		$order->set_total( '45.00' );
+		$order->save();
+		$this->assertLessThanOrEqual( 2, $this->counted() );
+		$this->assertSame( 0, $http() );
+		$row = Ledger::get( $id );
+		$this->assertSame( 'total', $row['wc_change'] );
+		$this->assertNull( $row['resolved_at'] );
+		$order->set_total( '51.98' );
+		$order->save();
+		$this->assertSame( 'none', Ledger::get( $id )['wc_change'] );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_trash_and_cancel_set_wc_change( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$order = $this->make();
+		$id    = $this->created_row( $order->get_id() );
+		$this->trash( $order );
+		$this->assertSame( 'trashed', Ledger::get( $id )['wc_change'] );
+		Ledger::write( $id, (int) Ledger::get( $id )['version'], array( 'resolved_at' => '2026-01-03 00:00:00' ) );
+		$this->untrash( $order );
+		$row = Ledger::get( $id );
+		$this->assertSame( 'trashed', $row['wc_change'] );
+		$this->assertNull( $row['resolved_at'] );
+		$order = wc_get_order( $order->get_id() );
+		$order->set_status( 'cancelled' );
+		$order->save();
+		$this->assertSame( 'cancelled', Ledger::get( $id )['wc_change'] );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_other_tenant_record_still_gets_wc_change( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$order = $this->make();
+		$id    = $this->created_row( $order->get_id(), 'other' );
+		Settings::set_sync_on( false );
+		$order->set_status( 'on-hold' );
+		$order->save();
+		$this->assertSame( 'status', Ledger::get( $id )['wc_change'] );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_waiting_record_is_not_changed_when_order_moves_to_processing( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$order = $this->make();
+		$order->set_status( 'processing' );
+		$order->save();
+		$this->assertSame( 'waiting', $this->row( $order->get_id() )['status'] );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_checkout_with_syncing_off_makes_no_queries_of_ours( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		Settings::set_sync_on( false );
+		$this->count_ours();
+		$order = $this->order( array( $this->product_item( 'Blue Mug', 1, '12', array( 4 => '1.56' ) ) ), '1.56', '13.56' );
+		$order->set_currency( 'CAD' );
+		$order->save();
+		$order->set_status( 'processing' );
+		$order->save();
+		$this->assertSame( 0, $this->counted() );
+	}
+}

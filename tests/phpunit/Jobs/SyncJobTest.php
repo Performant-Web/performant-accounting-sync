@@ -54,6 +54,8 @@ final class SyncJobTest extends WP_UnitTestCase {
 		delete_option( Settings::CACHE );
 		delete_option( Settings::OPTION );
 		Vault::forget();
+		// These tests make their own records; Watcher would record the fixture orders too (WatcherTest covers it).
+		remove_action( 'woocommerce_order_status_changed', array( \Performant\AccountingSync\Watcher::class, 'on_status_changed' ), 10 );
 		as_unschedule_all_actions( Runner::SYNC_HOOK, array(), Runner::GROUP );
 		XeroLab::start();
 		OAuth::save_credentials( XeroLab::CLIENT_ID, XeroLab::CLIENT_SECRET );
