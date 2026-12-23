@@ -26,3 +26,8 @@
 	user-select: all;
 	word-break: break-all;
 }
+
+.perfacct .perfacct-mapping-note,
+.perfacct [data-perfacct-scan-running] {
+	font-weight: 600;
+}

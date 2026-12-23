@@ -24,7 +24,14 @@
 	function formData( form ) {
 		const data = {};
 		new window.FormData( form ).forEach( ( value, key ) => {
-			data[ key ] = String( value );
+			// tax_map[4] becomes data.tax_map = { 4: value }.
+			const nested = key.match( /^([a-z_]+)\[(.+)\]$/ );
+			if ( nested ) {
+				data[ nested[ 1 ] ] = data[ nested[ 1 ] ] || {};
+				data[ nested[ 1 ] ][ nested[ 2 ] ] = String( value );
+			} else {
+				data[ key ] = String( value );
+			}
 		} );
 		return data;
 	}
@@ -41,6 +48,12 @@
 			.then( ( response ) => {
 				if ( response && response.url ) {
 					window.location.href = response.url;
+					return;
+				}
+				if ( response && response.saved ) {
+					const url = new window.URL( window.location.href );
+					url.searchParams.set( 'perfacct_saved', response.confirmation_cleared ? 'cleared' : '1' );
+					window.location.href = url.toString();
 					return;
 				}
 				window.location.reload();
@@ -77,6 +90,22 @@
 
 	// The buttons work from here on (the e2e spec waits for this).
 	root.setAttribute( 'data-perfacct-ready', '' );
+
+	// While a scan runs, ask for its progress and reload when it ends.
+	if ( root.querySelector( '[data-perfacct-scan-running]' ) ) {
+		const timer = window.setInterval( () => {
+			window.wp
+				.apiFetch( { path: NAMESPACE + '/status' } )
+				.then( ( status ) => {
+					const scan = ( status.jobs && status.jobs.scan ) || {};
+					if ( 'done' === scan.status || 'failed' === scan.status ) {
+						window.clearInterval( timer );
+						window.location.reload();
+					}
+				} )
+				.catch( () => {} );
+		}, 3000 );
+	}
 
 	function select( element ) {
 		const range = document.createRange();

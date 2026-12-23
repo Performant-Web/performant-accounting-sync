@@ -7,6 +7,8 @@
 
 namespace Performant\AccountingSync;
 
+use Performant\AccountingSync\Jobs\Runner;
+use Performant\AccountingSync\Jobs\ScanJob;
 use Performant\AccountingSync\Xero\Lists;
 use Performant\AccountingSync\Xero\OAuth;
 use WP_Error;
@@ -75,6 +77,19 @@ final class Rest {
 		self::route( 'POST', '/organisation', array( self::class, 'organisation' ), array( 'tenant_id' => $text ) );
 		self::route( 'POST', '/disconnect', array( self::class, 'disconnect' ) );
 		self::route( 'POST', '/lists/refresh', array( self::class, 'refresh_lists' ) );
+		self::route(
+			'POST',
+			'/mapping',
+			array( self::class, 'save_mapping' ),
+			array(
+				'account_sales'    => $text,
+				'account_shipping' => $text,
+				'account_fees'     => $text,
+				'tax_none'         => $text,
+				'tax_map'          => array( 'type' => 'object' ),
+			)
+		);
+		self::route( 'POST', '/scan', array( self::class, 'scan' ) );
 		self::route( 'GET', '/status', array( self::class, 'status' ) );
 	}
 
@@ -91,7 +106,65 @@ final class Rest {
 			'organisation' => self::organisation_summary(),
 			'lists_ready'  => null !== $tenant && Lists::ready( $tenant['id'] ),
 			'sync_on'      => Settings::sync_on(),
+			'jobs'         => array( 'scan' => self::scan_progress() ),
 		);
+	}
+
+	/**
+	 * The scan's status and counts.
+	 *
+	 * @return array{status:string,done:int,total:int}
+	 */
+	private static function scan_progress(): array {
+		$p = Runner::progress( 'scan' );
+		return array(
+			'status' => (string) ( $p['status'] ?? '' ),
+			'done'   => (int) ( $p['done'] ?? 0 ),
+			'total'  => (int) ( $p['total'] ?? 0 ),
+		);
+	}
+
+	/**
+	 * POST /mapping: validate and store the choices (F2).
+	 *
+	 * @param WP_REST_Request $request The request.
+	 * @return array{saved:bool,confirmation_cleared:bool}|WP_Error
+	 */
+	public static function save_mapping( WP_REST_Request $request ) {
+		$tenant = OAuth::tenant();
+		if ( null === $tenant ) {
+			return self::error( 'perfacct_not_connected', __( 'Connect to Xero first.', 'performant-accounting-sync-for-woocommerce' ), 409 );
+		}
+		$input = array();
+		foreach ( array( 'account_sales', 'account_shipping', 'account_fees', 'tax_none', 'tax_map' ) as $key ) {
+			if ( null !== $request->get_param( $key ) ) {
+				$input[ $key ] = $request->get_param( $key );
+			}
+		}
+		$had   = '' !== (string) Settings::get()['confirmed_hash'];
+		$saved = Mapping::save( $input, $tenant['id'] );
+		if ( is_wp_error( $saved ) ) {
+			return $saved;
+		}
+		return array(
+			'saved'                => true,
+			'confirmation_cleared' => $had && '' === (string) $saved['confirmed_hash'],
+		);
+	}
+
+	/**
+	 * POST /scan: start the tax-set scan.
+	 *
+	 * @return array{started:bool}|WP_Error
+	 */
+	public static function scan() {
+		if ( null === OAuth::tenant() ) {
+			return self::error( 'perfacct_not_connected', __( 'Connect to Xero first.', 'performant-accounting-sync-for-woocommerce' ), 409 );
+		}
+		if ( ! ScanJob::start() ) {
+			return self::error( 'perfacct_busy', __( 'A scan is already running.', 'performant-accounting-sync-for-woocommerce' ), 409 );
+		}
+		return array( 'started' => true );
 	}
 
 	/**
