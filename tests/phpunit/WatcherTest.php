@@ -31,6 +31,14 @@ class WatcherTest extends BuilderCase {
 		// DDL commits the test transaction, which would leak orders: create the table only when it is missing.
 		if ( ! $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', Lifecycle::records_table() ) ) ) {
 			Lifecycle::install();
+			$wpdb->query( 'START TRANSACTION' );
+		}
+		// A fresh install on posts storage has no HPOS tables; the HPOS cases need them.
+		$sync = wc_get_container()->get( \Automattic\WooCommerce\Internal\DataStores\Orders\DataSynchronizer::class );
+		if ( ! $sync->check_orders_table_exists() ) {
+			$sync->create_database_tables();
+			// DDL commits the test transaction: start a new one so parent::tear_down() rolls the test's rows back.
+			$wpdb->query( 'START TRANSACTION' );
 		}
 		$wpdb->query( 'DELETE FROM `' . Lifecycle::records_table() . '`' );
 		// Items left committed by earlier DDL would join a new order that reuses their id.
@@ -92,6 +100,7 @@ class WatcherTest extends BuilderCase {
 		// A filter, not update_option: WooCommerce's handlers for that option would commit the test transaction.
 		add_filter( 'pre_option_woocommerce_custom_orders_table_enabled', static fn() => $on ? 'yes' : 'no' );
 		add_filter( 'pre_option_woocommerce_custom_orders_table_data_sync_enabled', static fn() => 'no' );
+		add_filter( 'pre_option_woocommerce_custom_orders_table_created', static fn() => 'yes' );
 		$this->assertSame( $on, \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled() );
 	}
 
