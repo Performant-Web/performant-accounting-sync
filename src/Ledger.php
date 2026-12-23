@@ -226,6 +226,22 @@ final class Ledger {
 	}
 
 	/**
+	 * A tenant's `sending` records sent before the time, oldest first.
+	 *
+	 * @param string $tenant_id Xero tenant id.
+	 * @param int    $before    Unix time: only `sent_at` before it.
+	 * @param int    $limit     At most this many rows.
+	 * @return array<int, array<string, mixed>>
+	 */
+	public static function stale_sending( string $tenant_id, int $before, int $limit = 20 ): array {
+		global $wpdb;
+		$old  = $wpdb->suppress_errors( true );
+		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM `' . Lifecycle::records_table() . "` WHERE tenant_id = %s AND status = 'sending' AND sent_at < %s ORDER BY sent_at ASC, id ASC LIMIT %d", $tenant_id, Clock::mysql( $before ), $limit ), ARRAY_A );
+		$wpdb->suppress_errors( $old );
+		return is_array( $rows ) ? $rows : array();
+	}
+
+	/**
 	 * How many of a tenant's records have the status.
 	 *
 	 * @param string $tenant_id Xero tenant id.

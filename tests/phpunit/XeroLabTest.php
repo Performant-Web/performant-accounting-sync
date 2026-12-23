@@ -159,7 +159,7 @@ final class XeroLabTest extends WP_UnitTestCase {
 		$res = wp_remote_get( 'https://example.com/' );
 		$this->assertWPError( $res );
 		$this->assertSame( 'perfacct_lab', $res->get_error_code() );
-		$this->assertSame( 404, wp_remote_retrieve_response_code( $this->api( '/api.xro/2.0/Invoices' ) ) );
+		$this->assertSame( 404, wp_remote_retrieve_response_code( $this->api( '/api.xro/2.0/Items' ) ) );
 
 		$log = XeroLab::requests();
 		$this->assertSame( array( 'POST', 'identity.xero.com', '/connect/token' ), array( $log[0]['method'], $log[0]['host'], $log[0]['path'] ) );
