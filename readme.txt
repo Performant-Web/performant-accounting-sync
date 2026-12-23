@@ -27,3 +27,4 @@ Xero's [terms of use](https://www.xero.com/legal/terms/) and [privacy notice](ht
 = 0.1.0 =
 * In development. Sending: waiting orders go to Xero as draft invoices, one at a time, with the sending state, pacing and pauses.
 * In development. Recovery: an order left in the sending state is looked up in Xero by its reference before it is ever sent again, and orders from before the installation are looked up by reference and label first.
+* In development. REST routes for connecting: save the client id and secret, connect, choose the organisation, disconnect and refresh the lists from Xero, for users who can manage WooCommerce only (filter `perfacct_capability`).

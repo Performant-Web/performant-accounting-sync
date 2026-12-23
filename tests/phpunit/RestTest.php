@@ -1,0 +1,249 @@
+<?php
+/**
+ * Rest tests: the F1 routes through rest_do_request, against the lab.
+ *
+ * @package Performant\AccountingSync
+ */
+
+namespace Performant\AccountingSync\Tests;
+
+use Performant\AccountingSync\Settings;
+use Performant\AccountingSync\Vault;
+use Performant\AccountingSync\Xero\Lists;
+use Performant\AccountingSync\Xero\OAuth;
+use WP_REST_Request;
+use WP_REST_Response;
+use WP_UnitTestCase;
+
+require_once dirname( __DIR__ ) . '/fixtures/xero/XeroLab.php';
+
+/**
+ * Covers Rest (SPEC §9 REST, F1, F5's 401/403 criterion).
+ */
+final class RestTest extends WP_UnitTestCase {
+
+	private const ROUTES = array( '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh' );
+
+	/**
+	 * The administrator's id.
+	 *
+	 * @var int
+	 */
+	private int $admin;
+
+	public function set_up(): void {
+		parent::set_up();
+		XeroLab::start();
+		Vault::forget();
+		delete_option( Settings::STATE );
+		delete_option( Settings::CACHE );
+		delete_option( Settings::OPTION );
+		$this->admin = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		get_user_by( 'id', $this->admin )->add_cap( 'manage_woocommerce' );
+		if ( is_multisite() ) {
+			grant_super_admin( $this->admin );
+		}
+		wp_set_current_user( $this->admin );
+	}
+
+	public function tear_down(): void {
+		XeroLab::stop();
+		Vault::forget();
+		wp_set_current_user( 0 );
+		parent::tear_down();
+	}
+
+	/**
+	 * POST a route as the current user.
+	 *
+	 * @param string               $path Route path.
+	 * @param array<string, mixed> $body JSON body.
+	 */
+	private function post( string $path, array $body = array() ): WP_REST_Response {
+		$request = new WP_REST_Request( 'POST', '/performant-accounting/v1' . $path );
+		$request->set_header( 'Content-Type', 'application/json' );
+		$request->set_body( (string) wp_json_encode( $body ) );
+		return rest_do_request( $request );
+	}
+
+	/**
+	 * A credentials body.
+	 *
+	 * @param string $id     Client id.
+	 * @param string $secret Client secret.
+	 * @param bool   $tenant Add a tenant id, for routes that take one.
+	 * @return array<string, string>
+	 */
+	private function creds( string $id, string $secret, bool $tenant = false ): array {
+		$body = array(
+			'client_id'     => $id,
+			'client_secret' => $secret,
+		);
+		return $tenant ? $body + array( 'tenant_id' => 'x' ) : $body;
+	}
+
+	private function code( WP_REST_Response $response ): string {
+		return (string) ( $response->get_data()['code'] ?? '' );
+	}
+
+	private function credentials(): void {
+		$this->post( '/credentials', $this->creds( XeroLab::CLIENT_ID, XeroLab::CLIENT_SECRET ) );
+	}
+
+	/**
+	 * Connect through the callback with the lab's set of organisations.
+	 *
+	 * @param string $set one or two.
+	 */
+	private function connect_through( string $set ): void {
+		$this->credentials();
+		XeroLab::set_connections( $set );
+		$this->post( '/connect' );
+		$state = (string) get_transient( 'perfacct_oauth_' . $this->admin );
+		OAuth::callback( array( 'state' => $state ), $this->admin );
+	}
+
+	public function test_credentials_refuse_an_empty_secret(): void {
+		$response = $this->post( '/credentials', $this->creds( 'abc', '  ' ) );
+		$this->assertSame( 400, $response->get_status() );
+		$this->assertSame( 'perfacct_invalid', $this->code( $response ) );
+		$this->assertFalse( Vault::has_credentials() );
+	}
+
+	public function test_credentials_refuse_201_characters(): void {
+		$response = $this->post( '/credentials', $this->creds( str_repeat( 'a', 201 ), 'secret' ) );
+		$this->assertSame( 400, $response->get_status() );
+		$this->assertSame( 'perfacct_invalid', $this->code( $response ) );
+	}
+
+	public function test_credentials_save_and_never_echo(): void {
+		$response = $this->post( '/credentials', $this->creds( ' ' . XeroLab::CLIENT_ID . ' ', XeroLab::CLIENT_SECRET ) );
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertSame( array( 'saved' => true ), $response->get_data() );
+		$body = (string) wp_json_encode( $response->get_data() );
+		$this->assertStringNotContainsString( XeroLab::CLIENT_ID, $body );
+		$this->assertStringNotContainsString( XeroLab::CLIENT_SECRET, $body );
+		$this->assertSame( XeroLab::CLIENT_ID, Vault::credentials()['client_id'] );
+	}
+
+	public function test_connect_needs_credentials_then_answers_the_url(): void {
+		$response = $this->post( '/connect' );
+		$this->assertSame( 409, $response->get_status() );
+		$this->assertSame( 'perfacct_no_credentials', $this->code( $response ) );
+
+		$this->credentials();
+		$response = $this->post( '/connect' );
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertStringStartsWith( 'https://login.xero.com/', $response->get_data()['url'] );
+		$this->assertSame( array( 'url' ), array_keys( $response->get_data() ) );
+		$this->assertSame( array(), XeroLab::requests() );
+	}
+
+	public function test_connect_while_connected_is_refused(): void {
+		$this->connect_through( 'one' );
+		$this->assertTrue( OAuth::is_connected() );
+		$response = $this->post( '/connect' );
+		$this->assertSame( 409, $response->get_status() );
+		$this->assertSame( 'perfacct_connected', $this->code( $response ) );
+	}
+
+	public function test_organisation_must_be_in_the_list(): void {
+		$this->connect_through( 'two' );
+		$response = $this->post( '/organisation', array( 'tenant_id' => 'not-in-list' ) );
+		$this->assertSame( 400, $response->get_status() );
+		$this->assertSame( 'perfacct_invalid', $this->code( $response ) );
+		$this->assertFalse( OAuth::is_connected() );
+
+		$response = $this->post( '/organisation', array( 'tenant_id' => XeroLab::TENANT_TWO ) );
+		$this->assertSame( 200, $response->get_status() );
+		$data = $response->get_data();
+		$this->assertTrue( $data['connected'] );
+		$this->assertSame( 'Second Lab Co', $data['organisation']['name'] );
+		$this->assertTrue( $data['lists_ready'] );
+		$this->assertNoSecret( $data );
+	}
+
+	public function test_lists_refresh_needs_a_connection(): void {
+		$response = $this->post( '/lists/refresh' );
+		$this->assertSame( 409, $response->get_status() );
+		$this->assertSame( 'perfacct_not_connected', $this->code( $response ) );
+		$this->assertSame( array(), XeroLab::requests() );
+	}
+
+	public function test_lists_refresh_counts_the_lists(): void {
+		$this->connect_through( 'one' );
+		$response = $this->post( '/lists/refresh' );
+		$this->assertSame( 200, $response->get_status() );
+		$data = $response->get_data();
+		$this->assertSame( 3, $data['accounts'] );
+		$this->assertSame( 3, $data['tax_rates'] );
+		$this->assertSame( 'Lab Store Ltd', $data['organisation']['name'] );
+		$this->assertNotSame( '', $data['read_at'] );
+		$this->assertNoSecret( $data );
+	}
+
+	public function test_lists_refresh_failure_answers_502(): void {
+		$this->connect_through( 'one' );
+		XeroLab::queue( 'tax_rates', array( '500' ) );
+		$response = $this->post( '/lists/refresh' );
+		$this->assertSame( 502, $response->get_status() );
+		$this->assertSame( 'perfacct_xero_unreadable', $this->code( $response ) );
+		$this->assertSame( Lists::ERROR_TEXT, $response->get_data()['message'] );
+		$this->assertSame( "Couldn't read from Xero. Press Refresh from Xero.", $response->get_data()['message'] );
+	}
+
+	public function test_disconnect(): void {
+		$this->connect_through( 'one' );
+		$response = $this->post( '/disconnect' );
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertSame( array( 'disconnected' => true ), $response->get_data() );
+		$this->assertFalse( OAuth::is_connected() );
+	}
+
+	public function test_a_subscriber_gets_403_everywhere_and_nothing_changes(): void {
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'subscriber' ) ) );
+		foreach ( self::ROUTES as $path ) {
+			$response = $this->post( $path, $this->creds( 'a', 'b', true ) );
+			$this->assertSame( 403, $response->get_status(), $path );
+		}
+		$this->assertFalse( Vault::has_credentials() );
+		$this->assertSame( array(), XeroLab::requests() );
+	}
+
+	public function test_logged_out_gets_401_everywhere(): void {
+		wp_set_current_user( 0 );
+		foreach ( self::ROUTES as $path ) {
+			$this->assertSame( 401, $this->post( $path, $this->creds( 'a', 'b' ) )->get_status(), $path );
+		}
+		$this->assertFalse( Vault::has_credentials() );
+	}
+
+	public function test_the_capability_filter_shuts_out_a_shop_manager(): void {
+		if ( null === get_role( 'shop_manager' ) ) {
+			$this->markTestSkipped( 'WooCommerce is not active: no shop manager role.' );
+		}
+		$manager = self::factory()->user->create( array( 'role' => 'shop_manager' ) );
+		// WooCommerce gives the role its capabilities on install, which the test database may not have run.
+		get_user_by( 'id', $manager )->add_cap( 'manage_woocommerce' );
+		wp_set_current_user( $manager );
+		$this->assertFalse( current_user_can( 'manage_options' ) );
+		$this->assertSame( 200, $this->post( '/credentials', $this->creds( 'a', 'b' ) )->get_status() );
+
+		add_filter( 'perfacct_capability', static fn() => 'manage_options' );
+		foreach ( self::ROUTES as $path ) {
+			$this->assertSame( 403, $this->post( $path )->get_status(), $path );
+		}
+	}
+
+	/**
+	 * No secret, token or state in an answer (Must never 8).
+	 *
+	 * @param array<string, mixed> $data The answer.
+	 */
+	private function assertNoSecret( array $data ): void {
+		$body = (string) wp_json_encode( $data );
+		foreach ( array( XeroLab::CLIENT_ID, XeroLab::CLIENT_SECRET, 'lab-access-', 'lab-refresh-' ) as $secret ) {
+			$this->assertStringNotContainsString( $secret, $body );
+		}
+	}
+}
