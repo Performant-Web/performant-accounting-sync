@@ -19,7 +19,7 @@ final class Client {
 
 	public const API = 'https://api.xero.com';
 
-	private const DAY_RESET_FALLBACK = 60;
+	private const RETRY_AFTER_FALLBACK = 60;
 
 	/**
 	 * Organisation (tenant) id.
@@ -191,7 +191,7 @@ final class Client {
 	 * @return array<string, mixed>
 	 */
 	private function rate_limited( array $headers ): array {
-		$wait = isset( $headers['retry-after'] ) && is_numeric( $headers['retry-after'] ) ? (int) $headers['retry-after'] : self::DAY_RESET_FALLBACK;
+		$wait = isset( $headers['retry-after'] ) && is_numeric( $headers['retry-after'] ) ? (int) $headers['retry-after'] : self::RETRY_AFTER_FALLBACK;
 		$day  = 'day' === strtolower( $headers['x-rate-limit-problem'] ?? '' ) || '0' === trim( $headers['x-daylimit-remaining'] ?? '' );
 		$res  = self::result( 'rate_limited', 429 );
 

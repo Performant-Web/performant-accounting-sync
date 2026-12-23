@@ -139,6 +139,24 @@ final class ClientTest extends WP_UnitTestCase {
 		$this->assertSame( 'day', $this->client()->get( self::ACCOUNTS )['limit'] );
 	}
 
+	public function test_429_without_retry_after_waits_the_fallback(): void {
+		$bare_429 = static fn() => array(
+			'headers'  => array(),
+			'body'     => '',
+			'response' => array(
+				'code'    => 429,
+				'message' => 'Too Many Requests',
+			),
+			'cookies'  => array(),
+		);
+		add_filter( 'pre_http_request', $bare_429, 2 );
+		$answer   = $this->client()->get( self::ACCOUNTS );
+		remove_filter( 'pre_http_request', $bare_429, 2 );
+		$this->assertSame( 'rate_limited', $answer['kind'] );
+		$this->assertSame( 60, $answer['retry_after'] );
+		$this->assertSame( 60, ( new \ReflectionClassConstant( Client::class, 'RETRY_AFTER_FALLBACK' ) )->getValue() );
+	}
+
 	public function test_server_trouble_is_no_answer(): void {
 		XeroLab::queue( 'accounts', array( '500', 'timeout', 'unreadable' ) );
 		foreach ( array( 500, 0, 200 ) as $code ) {
