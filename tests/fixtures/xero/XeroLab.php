@@ -35,6 +35,7 @@ final class XeroLab {
 		'GET /api.xro/2.0/TaxRates'     => 'tax_rates',
 		'GET /api.xro/2.0/Contacts'     => 'contacts',
 		'POST /api.xro/2.0/Contacts'    => 'contact_create',
+		'POST /api.xro/2.0/Invoices'    => 'invoice_create',
 	);
 
 	private const FILES = array(
@@ -183,6 +184,7 @@ final class XeroLab {
 				'tenant'          => (string) ( $headers['xero-tenant-id'] ?? '' ),
 				'idempotency_key' => (string) ( $headers['idempotency-key'] ?? '' ),
 				'where'           => (string) ( self::query_of( $url )['where'] ?? '' ),
+				'json'            => 'api.xero.com' === $host && is_string( $args['body'] ?? null ) ? $args['body'] : '',
 			)
 		);
 
@@ -247,7 +249,67 @@ final class XeroLab {
 		if ( 'contacts' === $route || 'contact_create' === $route ) {
 			return self::contacts( $route, 'ok', $host, $state );
 		}
+		if ( 'invoice_create' === $route ) {
+			return self::invoice( $host, $state );
+		}
 		return self::from_file( self::FILES[ $route ], $host, $state );
+	}
+
+	/**
+	 * An invoice create: Xero computes the total from the lines (Exclusive: net plus tax), and a repeated
+	 * Idempotency-Key gets the same invoice back.
+	 *
+	 * @param string               $host  Request host.
+	 * @param array<string, mixed> $state The lab's state.
+	 * @return array<string, mixed>
+	 */
+	private static function invoice( string $host, array $state ): array {
+		$key = self::$request['key'];
+		if ( '' !== $key && isset( $state['idem'][ $key ] ) ) {
+			return self::invoice_answer( $state['idem'][ $key ], $host, $state );
+		}
+		$json   = self::$request['json'];
+		$cents  = 0;
+		foreach ( (array) ( $json['LineItems'] ?? array() ) as $line ) {
+			$cents += (int) round( (float) $line['Quantity'] * (float) $line['UnitAmount'] * 100 ) + (int) round( (float) $line['TaxAmount'] * 100 );
+		}
+		$number  = count( $state['invoices'] ?? array() ) + 1;
+		$invoice = array(
+			'{id}'        => sprintf( 'a0000000-0000-4000-8000-%012d', $number ),
+			'{number}'    => 'INV-' . $number,
+			'{reference}' => (string) ( $json['Reference'] ?? '' ),
+			'{total}'     => number_format( ( $state['total_override'] ?? null ) ?? $cents / 100, 2, '.', '' ),
+			'{contact}'   => (string) ( $json['Contact']['ContactID'] ?? '' ),
+		);
+		$state['invoices'][] = $invoice;
+		if ( '' !== $key ) {
+			$state['idem'][ $key ] = $invoice;
+		}
+		self::save( $state );
+		return self::invoice_answer( $invoice, $host, $state );
+	}
+
+	/**
+	 * The invoice fixture filled in.
+	 *
+	 * @param array<string,string> $invoice Placeholders.
+	 * @param string               $host    Request host.
+	 * @param array<string, mixed> $state   The lab's state.
+	 * @return array<string, mixed>
+	 */
+	private static function invoice_answer( array $invoice, string $host, array $state ): array {
+		return self::from_file( 'invoice-created.json', $host, $state, $invoice );
+	}
+
+	/**
+	 * Make the lab compute this total for every new invoice, whatever the lines say (null: compute it).
+	 *
+	 * @param string|null $total Total, e.g. 52.00.
+	 */
+	public static function invoice_total( ?string $total ): void {
+		$state                   = self::load();
+		$state['total_override'] = null === $total ? null : (float) $total;
+		self::save( $state );
 	}
 
 	/**
@@ -348,6 +410,8 @@ final class XeroLab {
 				return self::answer( 200, '<html>', $host, $state );
 			case '400':
 				return self::from_file( 'error-400.json', $host, $state );
+			case '400-account':
+				return self::from_file( 'error-400-account.json', $host, $state );
 			case '429':
 				return self::error( '429', $host, $state, array( 'Retry-After' => '30' ) );
 			case '429-day':

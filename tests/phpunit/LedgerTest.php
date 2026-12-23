@@ -128,4 +128,35 @@ class LedgerTest extends WP_UnitTestCase {
 		$this->assertSame( 'Contact [email] ([name]) is archived', Ledger::redact( 'Contact jane@example.com (Jane Doe) is archived', 'Jane Doe' ) );
 		$this->assertSame( 500, strlen( Ledger::redact( str_repeat( 'a', 600 ), '' ) ) );
 	}
+
+	public function test_waiting_is_oldest_first_and_one_tenants_orders(): void {
+		$a = array_merge( $this->row( 1 ), array( 'doc_date' => '2026-03-01 00:00:00' ) );
+		$b = array_merge( $this->row( 2 ), array( 'doc_date' => '2026-01-01 00:00:00' ) );
+		$c = array_merge( $this->row( 3 ), array( 'tenant_id' => 'tenant-2' ) );
+		foreach ( array( $a, $b, $c ) as $row ) {
+			Ledger::insert( $row );
+		}
+		$this->assertSame( array( 2, 1 ), array_map( 'intval', array_column( Ledger::waiting( 'tenant-1', 10 ), 'doc_id' ) ) );
+		$this->assertCount( 1, Ledger::waiting( 'tenant-1', 1 ) );
+	}
+
+	public function test_change_for_gives_each_value(): void {
+		if ( ! class_exists( 'WC_Order' ) ) {
+			$this->markTestSkipped( 'WooCommerce is not active.' );
+		}
+		Settings::update( array( 'trigger_status' => 'completed' ) );
+		$order = new \WC_Order();
+		$order->set_total( '51.98' );
+		$order->set_status( 'completed' );
+		$order->save();
+		$this->assertSame( 'trashed', Ledger::change_for( false, '51.98' ) );
+		$this->assertSame( 'none', Ledger::change_for( $order, '51.98' ) );
+		$this->assertSame( 'total', Ledger::change_for( $order, '52.00' ) );
+		foreach ( array( 'cancelled', 'refunded', 'trash' ) as $status ) {
+			$order->set_status( $status );
+			$this->assertSame( 'trash' === $status ? 'trashed' : $status, Ledger::change_for( $order, '51.98' ) );
+		}
+		$order->set_status( 'on-hold' );
+		$this->assertSame( 'status', Ledger::change_for( $order, '51.98' ) );
+	}
 }

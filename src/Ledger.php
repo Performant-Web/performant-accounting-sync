@@ -8,6 +8,7 @@
 namespace Performant\AccountingSync;
 
 use InvalidArgumentException;
+use Performant\AccountingSync\Builder\Money;
 use Performant\AccountingSync\Core\Clock;
 use Performant\AccountingSync\Core\Events;
 use WC_Abstract_Order;
@@ -207,6 +208,71 @@ final class Ledger {
 		$rows   = $wpdb->query( $sql );
 		$wpdb->suppress_errors( $old );
 		return 1 === $rows;
+	}
+
+	/**
+	 * A tenant's waiting orders, oldest first.
+	 *
+	 * @param string $tenant_id Xero tenant id.
+	 * @param int    $limit     At most this many rows.
+	 * @return array<int, array<string, mixed>>
+	 */
+	public static function waiting( string $tenant_id, int $limit ): array {
+		global $wpdb;
+		$old  = $wpdb->suppress_errors( true );
+		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM `' . Lifecycle::records_table() . "` WHERE tenant_id = %s AND status = 'waiting' AND doc_type = 'order' ORDER BY doc_date ASC, id ASC LIMIT %d", $tenant_id, $limit ), ARRAY_A );
+		$wpdb->suppress_errors( $old );
+		return is_array( $rows ) ? $rows : array();
+	}
+
+	/**
+	 * How many of a tenant's records have the status.
+	 *
+	 * @param string $tenant_id Xero tenant id.
+	 * @param string $status    Status.
+	 */
+	public static function count_status( string $tenant_id, string $status ): int {
+		global $wpdb;
+		$old = $wpdb->suppress_errors( true );
+		$n   = $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM `' . Lifecycle::records_table() . '` WHERE tenant_id = %s AND status = %s', $tenant_id, $status ) );
+		$wpdb->suppress_errors( $old );
+		return (int) $n;
+	}
+
+	/**
+	 * The oldest `sent_at` among a tenant's sending records.
+	 *
+	 * @param string $tenant_id Xero tenant id.
+	 */
+	public static function oldest_sending( string $tenant_id ): ?string {
+		global $wpdb;
+		$old = $wpdb->suppress_errors( true );
+		$at  = $wpdb->get_var( $wpdb->prepare( 'SELECT MIN(sent_at) FROM `' . Lifecycle::records_table() . "` WHERE tenant_id = %s AND status = 'sending'", $tenant_id ) );
+		$wpdb->suppress_errors( $old );
+		return is_string( $at ) && '' !== $at ? $at : null;
+	}
+
+	/**
+	 * What changed in WooCommerce since the entry was made (F4 Changes after the entry exists).
+	 *
+	 * @param \WC_Order|false $order      The order now, or false when it is gone.
+	 * @param string          $xero_total Xero's total for the entry.
+	 * @return string trashed|cancelled|refunded|status|total|none
+	 */
+	public static function change_for( $order, string $xero_total ): string {
+		if ( ! $order instanceof \WC_Order || 'trash' === $order->get_status() ) {
+			return 'trashed';
+		}
+		$status = $order->get_status();
+		if ( in_array( $status, array( 'cancelled', 'refunded' ), true ) ) {
+			return $status;
+		}
+		if ( ! in_array( $status, array( (string) Settings::get()['trigger_status'], 'completed' ), true ) ) {
+			return 'status';
+		}
+		$was = Money::parse( $xero_total );
+		$now = Money::divide( Money::parse( $order->get_total() ), 100, 1 ) * 100;
+		return $was === $now ? 'none' : 'total';
 	}
 
 	/**
