@@ -1,0 +1,131 @@
+<?php
+/**
+ * Ledger tests: reference, unique rule, cap, compare-and-set, redaction.
+ *
+ * @package Performant\AccountingSync
+ */
+
+namespace Performant\AccountingSync\Tests;
+
+use Performant\AccountingSync\Ledger;
+use Performant\AccountingSync\Lifecycle;
+use Performant\AccountingSync\Settings;
+use WP_UnitTestCase;
+
+// phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- Tests use our own table.
+
+/**
+ * Covers Ledger.
+ */
+class LedgerTest extends WP_UnitTestCase {
+
+	public function set_up() {
+		parent::set_up();
+		remove_filter( 'query', array( $this, '_create_temporary_tables' ) );
+		remove_filter( 'query', array( $this, '_drop_temporary_tables' ) );
+		$this->drop();
+		Lifecycle::install();
+		update_option( 'perfacct_site_key', '9f8e7d6c' );
+	}
+
+	public function tear_down() {
+		$this->drop();
+		parent::tear_down();
+	}
+
+	private function drop(): void {
+		global $wpdb;
+		$wpdb->query( 'DROP TABLE IF EXISTS `' . Lifecycle::records_table() . '`' );
+		$wpdb->query( 'DROP TABLE IF EXISTS `' . Lifecycle::contacts_table() . '`' );
+		delete_option( 'perfacct_db_version' );
+	}
+
+	private function row( int $doc_id = 1001 ): array {
+		return array(
+			'tenant_id'  => 'tenant-1',
+			'doc_type'   => 'order',
+			'doc_id'     => $doc_id,
+			'order_id'   => $doc_id,
+			'doc_number' => (string) $doc_id,
+			'doc_date'   => '2026-01-01 00:00:00',
+			'wc_total'   => '10.00',
+			'currency'   => 'GBP',
+			'reference'  => 'WC-' . $doc_id . ' [9f8e7d6c-o' . $doc_id . ']',
+			'status'     => 'waiting',
+			'reason'     => null,
+		);
+	}
+
+	private function refund_args( $order, int $amount ): array {
+		return array(
+			'order_id' => $order->get_id(),
+			'amount'   => $amount,
+		);
+	}
+
+	public function test_reference_for_order_and_refund() {
+		$order  = wc_create_order();
+		$refund = wc_create_refund( $this->refund_args( $order, 0 ) );
+		if ( is_wp_error( $refund ) ) {
+			$order->set_total( 10 );
+			$order->save();
+			$refund = wc_create_refund( $this->refund_args( $order, 1 ) );
+		}
+		$n = $order->get_order_number();
+		$this->assertSame( sprintf( 'WC-%s [9f8e7d6c-o%d]', $n, $order->get_id() ), Ledger::reference( $order ) );
+		$this->assertSame( sprintf( 'WC-%s R [9f8e7d6c-r%d]', $n, $refund->get_id() ), Ledger::reference( $refund ) );
+	}
+
+	public function test_label_filter_is_cut_to_30() {
+		$order = wc_create_order();
+		add_filter( 'perfacct_reference_label', fn() => str_repeat( 'x', 40 ) );
+		$this->assertSame( str_repeat( 'x', 30 ) . ' [9f8e7d6c-o' . $order->get_id() . ']', Ledger::reference( $order ) );
+	}
+
+	public function test_duplicate_insert_returns_the_first_row() {
+		$first  = Ledger::insert( $this->row() );
+		$second = Ledger::insert( $this->row() );
+		$this->assertTrue( $first['inserted'] );
+		$this->assertFalse( $second['inserted'] );
+		$this->assertSame( $first['id'], $second['id'] );
+		$this->assertCount( 1, Ledger::for_order( 1001 ) );
+	}
+
+	public function test_write_is_compare_and_set() {
+		$id      = Ledger::insert( $this->row() )['id'];
+		$changes = array(
+			'status'  => 'sending',
+			'message' => null,
+		);
+		$this->assertTrue( Ledger::write( $id, 0, $changes ) );
+		$this->assertSame( '1', (string) Ledger::get( $id )['version'] );
+		$this->assertFalse( Ledger::write( $id, 0, array( 'status' => 'failed' ) ) );
+		$this->assertSame( 'sending', Ledger::get( $id )['status'] );
+		$this->assertTrue( Ledger::write( $id, 1, array( 'status' => 'sending' ) ) );
+		$this->assertSame( '2', (string) Ledger::get( $id )['version'] );
+	}
+
+	public function test_write_rejects_fixed_columns() {
+		$id = Ledger::insert( $this->row() )['id'];
+		$this->expectException( \InvalidArgumentException::class );
+		Ledger::write( $id, 0, array( 'reference' => 'x' ) );
+	}
+
+	public function test_cap_and_ceiling() {
+		add_filter( 'perfacct_max_records', fn() => 10 );
+		for ( $i = 1; $i <= 10; $i++ ) {
+			$this->assertTrue( Ledger::insert( $this->row( $i ) )['inserted'] );
+		}
+		$this->assertTrue( Ledger::at_cap() );
+		$this->assertTrue( Ledger::insert( $this->row( 11 ) )['inserted'] );
+		$full = Ledger::insert( $this->row( 12 ) );
+		$this->assertWPError( $full );
+		$this->assertSame( 'perfacct_ledger_full', $full->get_error_code() );
+		$this->assertNotEmpty( Settings::state()['unrecorded_since'] );
+	}
+
+	public function test_redact() {
+		$this->assertSame( 'Contact [email] ([name]) is archived', Ledger::redact( 'Contact jane@example.com (Jane Doe) is archived', 'Jane Doe' ) );
+		$this->assertSame( 500, strlen( Ledger::redact( str_repeat( 'a', 600 ), '' ) ) );
+	}
+}
