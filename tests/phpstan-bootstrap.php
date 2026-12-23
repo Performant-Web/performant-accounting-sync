@@ -208,6 +208,15 @@ if ( ! class_exists( 'WC_Order_Item' ) ) {
 		}
 
 		/**
+		 * The status, without the wc- prefix.
+		 *
+		 * @return string
+		 */
+		public function get_status() {
+			return '';
+		}
+
+		/**
 		 * When it was created.
 		 *
 		 * @return WC_DateTime|null
