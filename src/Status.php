@@ -12,7 +12,7 @@ use Performant\AccountingSync\Xero\Lists;
 use Performant\AccountingSync\Xero\OAuth;
 
 /**
- * Builds the header line. Lines 5 to 8 and 11 come with milestones 2 and 3; their methods answer null until then.
+ * Builds the header line. Lines 5, 6, 8 and 11 come with milestone 3; their methods answer null until then.
  */
 final class Status {
 
@@ -31,7 +31,7 @@ final class Status {
 			static fn() => self::secrets_unreadable( $state ),
 			static fn() => null, // Line 5: daily limit (milestone 3).
 			static fn() => null, // Line 6: ledger cap (milestone 3).
-			static fn() => null, // Line 7: switched on, not confirmed (milestone 2).
+			static fn() => self::not_confirmed(),
 			static fn() => null, // Line 8: needs attention (milestone 3).
 			static fn() => self::not_ready(),
 			static fn() => self::sync_off(),
@@ -112,6 +112,22 @@ final class Status {
 			return null;
 		}
 		return self::line( 4, 'red', __( 'The saved Xero details can no longer be read on this site. Enter the client id and secret again, then Connect.', 'performant-accounting-sync-for-woocommerce' ) );
+	}
+
+	/**
+	 * Line 7: switched on, connected with the lists read, and no confirmed preview.
+	 *
+	 * @return array{line:int,colour:string,text:string}|null
+	 */
+	private static function not_confirmed(): ?array {
+		$tenant = OAuth::tenant();
+		if ( null === $tenant || ! Settings::sync_on() || ! Lists::ready( $tenant['id'] ) || Mapping::confirmed() ) {
+			return null;
+		}
+		$n = Ledger::count_waiting( $tenant['id'] );
+		/* translators: %d: number of documents. */
+		$text = _n( '%d document is waiting. Preview and confirm to start sending.', '%d documents are waiting. Preview and confirm to start sending.', $n, 'performant-accounting-sync-for-woocommerce' );
+		return self::line( 7, 'amber', sprintf( $text, $n ) );
 	}
 
 	/**

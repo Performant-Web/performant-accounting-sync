@@ -26,6 +26,7 @@ Xero's [terms of use](https://www.xero.com/legal/terms/) and [privacy notice](ht
 == Changelog ==
 
 = 0.1.0 =
+* In development. The Mapping and preview tab's preview: the exact draft invoice for one order (no call to Xero), the fields that would leave the site, Switch syncing on and off, and Looks right, confirm; REST `GET /preview`, `POST /sync-on`, `POST /sync-off` and `POST /confirm`; a status line while syncing is on and nothing is confirmed.
 * In development. Sending: waiting orders go to Xero as draft invoices, one at a time, with the sending state, pacing and pauses.
 * In development. Recovery: an order left in the sending state is looked up in Xero by its reference before it is ever sent again, and orders from before the installation are looked up by reference and label first.
 * In development. WooCommerce → Accounting Sync: the Connection tab (the steps to create your Xero app, the redirect URI with Copy, the client id and secret, Connect to Xero, choosing the organisation, Refresh from Xero and Disconnect) and the status header's connection lines; REST `GET /status`.
