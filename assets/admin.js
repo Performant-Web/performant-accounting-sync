@@ -23,6 +23,7 @@
 
 	function formData( form ) {
 		const data = {};
+		// An unticked checkbox sends nothing, so a hidden "0" comes first and a ticked box overwrites it.
 		new window.FormData( form ).forEach( ( value, key ) => {
 			// tax_map[4] becomes data.tax_map = { 4: value }.
 			const nested = key.match( /^([a-z_]+)\[(.+)\]$/ );
