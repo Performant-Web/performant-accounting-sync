@@ -31,6 +31,42 @@ if ( ! class_exists( 'WC_Order_Item' ) ) {
 		public function get_items( $types = 'line_item' ) {
 			return array();
 		}
+
+		/**
+		 * The id.
+		 *
+		 * @return int
+		 */
+		public function get_id() {
+			return 0;
+		}
+
+		/**
+		 * The post type.
+		 *
+		 * @return string
+		 */
+		public function get_type() {
+			return '';
+		}
+
+		/**
+		 * The parent order id (a refund's order).
+		 *
+		 * @return int
+		 */
+		public function get_parent_id() {
+			return 0;
+		}
+
+		/**
+		 * The order number shown to the shopper.
+		 *
+		 * @return string
+		 */
+		public function get_order_number() {
+			return '';
+		}
 	}
 
 	class WC_Tax {
@@ -48,6 +84,16 @@ if ( ! class_exists( 'WC_Order_Item' ) ) {
 }
 
 if ( ! function_exists( 'wc_get_orders' ) ) {
+	/**
+	 * One order or refund.
+	 *
+	 * @param int $id Id.
+	 * @return WC_Abstract_Order|false
+	 */
+	function wc_get_order( $id ) {
+		return false;
+	}
+
 	/**
 	 * Orders, or a paginated result.
 	 *
