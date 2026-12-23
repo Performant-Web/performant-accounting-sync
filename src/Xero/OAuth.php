@@ -57,6 +57,14 @@ final class OAuth {
 	}
 
 	/**
+	 * The saved client id's last 4 characters, for the screen to recognise the app by ('' when none or unreadable).
+	 */
+	public static function client_id_hint(): string {
+		$credentials = Vault::credentials();
+		return is_array( $credentials ) ? substr( (string) $credentials['client_id'], -4 ) : '';
+	}
+
+	/**
 	 * Xero's authorisation URL, with a single-use state bound to the user. Makes no request.
 	 *
 	 * @param int $user_id The user pressing Connect.

@@ -1,0 +1,28 @@
+/* Accounting Sync screen (SPEC §9 Admin UI). */
+.perfacct .perfacct-header {
+	border-left: 4px solid #8c8f94;
+	background: #fff;
+	padding: 8px 12px;
+	font-size: 14px;
+}
+
+.perfacct .perfacct-red {
+	border-left-color: #d63638;
+}
+
+.perfacct .perfacct-amber {
+	border-left-color: #dba617;
+}
+
+.perfacct .perfacct-green {
+	border-left-color: #00a32a;
+}
+
+.perfacct .perfacct-steps li {
+	margin-bottom: 8px;
+}
+
+.perfacct code[data-perfacct-redirect-uri] {
+	user-select: all;
+	word-break: break-all;
+}

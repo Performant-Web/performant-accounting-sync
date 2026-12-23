@@ -13,7 +13,9 @@ import { setPluginStatus } from '../utils/main-flow';
 // an action (`nonce_for`).
 const NAMESPACE = '/performant-accounting/v1';
 const ROUTES = [ '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh' ];
-const REST: string[] = [ NAMESPACE, ...ROUTES.map( ( route ) => NAMESPACE + route ) ];
+// Read-only routes: refused the same way.
+const GET_ROUTES = [ '/status' ];
+const REST: string[] = [ NAMESPACE, ...[ ...ROUTES, ...GET_ROUTES ].map( ( route ) => NAMESPACE + route ) ];
 const AJAX: string[] = [];
 const ADMIN_POST: string[] = [];
 // What a caller would send: none of it may be stored.
@@ -34,6 +36,11 @@ function restPost( request: APIRequestContext, route: string, nonce: string | nu
 		headers[ 'X-WP-Nonce' ] = nonce;
 	}
 	return request.post( `/?rest_route=${ NAMESPACE }${ route }`, { data: ATTEMPT, headers } );
+}
+
+/** GET a route of ours as the request's user. No nonce header when `nonce` is null. */
+function restGet( request: APIRequestContext, route: string, nonce: string | null ) {
+	return request.get( `/?rest_route=${ NAMESPACE }${ route }`, { headers: null === nonce ? {} : { 'X-WP-Nonce': nonce } } );
 }
 
 /** Our options as stored: the snapshot "nothing changed" compares. */
@@ -66,6 +73,10 @@ test.describe( 'Org pain suite: our entry points', () => {
 				const wrong = await restPost( page.request, route, 'a1b2c3d4e5' );
 				expect( wrong.status(), `${ route } with a wrong nonce` ).toBe( 403 );
 				expect( ( await wrong.json() ).code ).toBe( 'rest_cookie_invalid_nonce' );
+			}
+			for ( const route of GET_ROUTES ) {
+				expect( ( await restGet( page.request, route, null ) ).status(), `${ route } without a nonce` ).toBe( 401 );
+				expect( ( await restGet( page.request, route, 'a1b2c3d4e5' ) ).status(), `${ route } with a wrong nonce` ).toBe( 403 );
 			}
 			expect( ourOptions() ).toBe( before );
 			// The same request with the nonce reaches the route: the refusals above are the nonce's.
@@ -100,6 +111,9 @@ test.describe( 'Org pain suite: our entry points', () => {
 				expect( response.status(), route ).toBe( 403 );
 				expect( ( await response.json() ).code, route ).toBe( 'rest_forbidden' );
 			}
+			for ( const route of GET_ROUTES ) {
+				expect( ( await restGet( page.request, route, nonce ) ).status(), route ).toBe( 403 );
+			}
 			expect( ourOptions() ).toBe( before );
 		} );
 	} );
@@ -113,6 +127,9 @@ test.describe( 'Org pain suite: our entry points', () => {
 				const response = await restPost( page.request, route, null );
 				expect( response.status(), route ).toBe( 401 );
 				expect( ( await response.json() ).code, route ).toBe( 'rest_forbidden' );
+			}
+			for ( const route of GET_ROUTES ) {
+				expect( ( await restGet( page.request, route, null ) ).status(), route ).toBe( 401 );
 			}
 			expect( ourOptions() ).toBe( before );
 		} );
