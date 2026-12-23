@@ -7,6 +7,7 @@
 
 namespace Performant\AccountingSync\Tests;
 
+use Performant\AccountingSync\Mapping;
 use Performant\AccountingSync\Settings;
 use Performant\AccountingSync\Vault;
 use Performant\AccountingSync\Xero\Lists;
@@ -22,7 +23,7 @@ require_once dirname( __DIR__ ) . '/fixtures/xero/XeroLab.php';
  */
 final class RestTest extends WP_UnitTestCase {
 
-	private const ROUTES = array( '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh' );
+	private const ROUTES = array( '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh', '/mapping', '/scan' );
 
 	/**
 	 * The administrator's id.
@@ -190,6 +191,61 @@ final class RestTest extends WP_UnitTestCase {
 		$this->assertSame( 'perfacct_xero_unreadable', $this->code( $response ) );
 		$this->assertSame( Lists::ERROR_TEXT, $response->get_data()['message'] );
 		$this->assertSame( "Couldn't read from Xero. Press Refresh from Xero.", $response->get_data()['message'] );
+	}
+
+	public function test_mapping_needs_a_connection(): void {
+		$response = $this->post( '/mapping', array( 'account_sales' => '200' ) );
+		$this->assertSame( 409, $response->get_status() );
+		$this->assertSame( 'perfacct_not_connected', $this->code( $response ) );
+	}
+
+	public function test_mapping_refuses_an_unknown_account_naming_the_field(): void {
+		$this->connect_through( 'one' );
+		$response = $this->post( '/mapping', array( 'account_sales' => '999' ) );
+		$this->assertSame( 400, $response->get_status() );
+		$this->assertSame( 'perfacct_invalid', $this->code( $response ) );
+		$this->assertSame( 'account_sales', $response->get_data()['data']['field'] );
+	}
+
+	public function test_mapping_saves_and_a_change_after_confirm_clears_the_confirmation(): void {
+		$this->connect_through( 'one' );
+		$response = $this->post(
+			'/mapping',
+			array(
+				'account_sales'    => '200',
+				'account_shipping' => '260',
+			)
+		);
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertSame(
+			array(
+				'saved'                => true,
+				'confirmation_cleared' => false,
+			),
+			$response->get_data()
+		);
+		$this->assertSame( '200', Settings::get()['account_sales'] );
+		Settings::update( array( 'confirmed_hash' => Mapping::hash() ) );
+		$response = $this->post( '/mapping', array( 'account_shipping' => '400' ) );
+		$this->assertTrue( $response->get_data()['confirmation_cleared'] );
+		$this->assertSame( '', Settings::get()['confirmed_hash'] );
+	}
+
+	public function test_scan_starts_once_then_is_busy(): void {
+		if ( ! function_exists( 'as_schedule_single_action' ) || ! class_exists( 'WC_Order' ) ) {
+			$this->markTestSkipped( 'WooCommerce is not active.' );
+		}
+		$this->assertSame( 409, $this->post( '/scan' )->get_status() );
+		$this->connect_through( 'one' );
+		Settings::update_state( array( 'jobs' => null ) );
+		$first = $this->post( '/scan' );
+		$this->assertSame( 200, $first->get_status() );
+		$this->assertSame( array( 'started' => true ), $first->get_data() );
+		$second = $this->post( '/scan' );
+		$this->assertSame( 409, $second->get_status() );
+		$this->assertSame( 'perfacct_busy', $this->code( $second ) );
+		$status = rest_do_request( new WP_REST_Request( 'GET', '/performant-accounting/v1/status' ) )->get_data();
+		$this->assertSame( 'running', $status['jobs']['scan']['status'] );
 	}
 
 	public function test_disconnect(): void {

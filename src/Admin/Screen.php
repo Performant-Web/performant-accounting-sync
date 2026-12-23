@@ -122,11 +122,40 @@ final class Screen {
 			(int) $header['line'],
 			esc_html( $header['text'] )
 		);
-		echo '<nav class="nav-tab-wrapper"><a class="nav-tab nav-tab-active" aria-current="page" href="' . esc_url( admin_url( 'admin.php?page=' . self::SLUG . '&tab=connection' ) ) . '">' . esc_html__( 'Connection', 'performant-accounting-sync-for-woocommerce' ) . '</a></nav>';
+		$tab = 'mapping' === self::query( 'tab' ) ? 'mapping' : 'connection';
+		self::tabs( $tab );
 		self::notice();
 		echo '<div class="notice notice-error inline" data-perfacct-error hidden><p></p></div>';
-		self::connection_tab();
+		if ( 'mapping' === $tab ) {
+			MappingTab::render();
+		} else {
+			self::connection_tab();
+		}
 		echo '</div>';
+	}
+
+	/**
+	 * The tab links.
+	 *
+	 * @param string $current The open tab.
+	 */
+	private static function tabs( string $current ): void {
+		$tabs = array(
+			'mapping'    => __( 'Mapping and preview', 'performant-accounting-sync-for-woocommerce' ),
+			'connection' => __( 'Connection', 'performant-accounting-sync-for-woocommerce' ),
+		);
+		echo '<nav class="nav-tab-wrapper">';
+		foreach ( $tabs as $key => $label ) {
+			$active = $key === $current;
+			printf(
+				'<a class="nav-tab%1$s"%2$s href="%3$s">%4$s</a>',
+				$active ? ' nav-tab-active' : '',
+				$active ? ' aria-current="page"' : '',
+				esc_url( admin_url( 'admin.php?page=' . self::SLUG . '&tab=' . $key ) ),
+				esc_html( $label )
+			);
+		}
+		echo '</nav>';
 	}
 
 	/**

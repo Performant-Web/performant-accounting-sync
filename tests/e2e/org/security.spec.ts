@@ -12,7 +12,7 @@ import { setPluginStatus } from '../utils/main-flow';
 // tests/e2e/fixtures/security-probe.php lists our hooks and routes, and gives a user's own nonce for
 // an action (`nonce_for`).
 const NAMESPACE = '/performant-accounting/v1';
-const ROUTES = [ '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh' ];
+const ROUTES = [ '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh', '/mapping', '/scan' ];
 // Read-only routes: refused the same way.
 const GET_ROUTES = [ '/status' ];
 const REST: string[] = [ NAMESPACE, ...[ ...ROUTES, ...GET_ROUTES ].map( ( route ) => NAMESPACE + route ) ];
