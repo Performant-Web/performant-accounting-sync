@@ -7,6 +7,7 @@
 
 namespace Performant\AccountingSync\Tests\Jobs;
 
+use Performant\AccountingSync\Contacts;
 use Performant\AccountingSync\Core\Clock;
 use Performant\AccountingSync\Core\Lock;
 use Performant\AccountingSync\Jobs\Runner;
@@ -265,6 +266,93 @@ final class SyncJobTest extends WP_UnitTestCase {
 		$this->assertLessThan( $start + 600, (int) $this->next_action() );
 	}
 
+	/**
+	 * The times of the HTTP calls, as the test clock saw them.
+	 *
+	 * @param array<int, array{0:int,1:string}> $log Filled with time and URL (by reference).
+	 */
+	private function log_calls( array &$log ): void {
+		add_filter(
+			'pre_http_request',
+			static function ( $pre, $args, $url ) use ( &$log ) {
+				$log[] = array( Clock::now(), (string) $url );
+				return $pre;
+			},
+			0,
+			3
+		);
+	}
+
+	public function test_a_mapped_contact_costs_no_pause_so_a_batch_sends_20(): void {
+		for ( $i = 0; $i < 25; $i++ ) {
+			$this->waiting( gmdate( 'Y-m-d H:i:s', 1700000000 + $i ) );
+		}
+		Contacts::resolve_shared( OAuth::client(), XeroLab::TENANT_ONE );
+		$log = array();
+		$this->log_calls( $log );
+		$start  = Clock::now();
+		$result = SyncJob::batch();
+
+		$this->assertSame( 20, $result['calls'] );
+		$this->assertCount( 20, $log );
+		$this->assertCount( 20, $this->invoice_posts() );
+		$this->assertSame( 20, Ledger::count_status( XeroLab::TENANT_ONE, 'created' ) );
+		$this->assertLessThanOrEqual( 19, Clock::now() - $start );
+	}
+
+	public function test_an_unmapped_contact_lookup_and_post_are_a_second_apart(): void {
+		$this->waiting( '2026-01-01 00:00:00' );
+		$this->waiting( '2026-01-02 00:00:00' );
+		$log = array();
+		$this->log_calls( $log );
+		SyncJob::batch();
+
+		$this->assertGreaterThanOrEqual( 3, count( $log ) );
+		$this->assertStringContainsString( '/Contacts', $log[0][1] );
+		$this->assertStringContainsString( '/Invoices', $log[1][1] );
+		$this->assertSame( $log[0][0] + 1, $log[1][0] );
+		$this->assertStringContainsString( '/Invoices', $log[2][1] );
+		$this->assertSame( $log[1][0] + 1, $log[2][0] );
+	}
+
+	public function test_an_odd_cent_total_is_compared_rounded_half_up(): void {
+		$line = new \WC_Order_Item_Product();
+		$line->set_name( 'Odd cent' );
+		$line->set_quantity( 1 );
+		$line->set_subtotal( '10.005' );
+		$line->set_total( '10.005' );
+		$order = new \WC_Order();
+		$order->set_currency( 'CAD' );
+		$order->add_item( $line );
+		$order->set_status( 'completed' );
+		$order->save();
+		// WooCommerce rounds on set_total(); a stored 10.005 reaches the plugin as this string.
+		add_filter(
+			'woocommerce_order_get_total',
+			static function () {
+				return '10.005';
+			}
+		);
+		$res = Ledger::insert(
+			array(
+				'tenant_id'  => XeroLab::TENANT_ONE,
+				'doc_type'   => 'order',
+				'doc_id'     => $order->get_id(),
+				'order_id'   => $order->get_id(),
+				'doc_number' => (string) $order->get_order_number(),
+				'doc_date'   => '2026-01-01 00:00:00',
+				'wc_total'   => '10.0100',
+				'currency'   => 'CAD',
+				'reference'  => Ledger::reference( $order ),
+				'status'     => 'waiting',
+				'reason'     => null,
+			)
+		);
+		XeroLab::invoice_total( '10.01' );
+		SyncJob::batch();
+		$this->assertSame( 'created', $this->status( $res['id'] ) );
+	}
+
 	public function test_day_limit_pauses_until_00_05(): void {
 		$this->waiting( '2026-01-01 00:00:00' );
 		$this->waiting( '2026-01-02 00:00:00' );
@@ -277,7 +365,7 @@ final class SyncJobTest extends WP_UnitTestCase {
 		$this->assertGreaterThan( Clock::now(), $pause );
 		$this->assertSame( $pause, $this->next_action() );
 
-		Clock::set_offset( $pause - time() + 1 );
+		Clock::sleep( ( $pause - Clock::now() + 1 ) * 1000000 );
 		XeroLab::day_remaining( null );
 		SyncJob::batch();
 		$this->assertCount( 2, $this->invoice_posts() );
