@@ -90,15 +90,31 @@ final class Status {
 		if ( ! OAuth::is_connected() || '' === $stored || get_option( 'siteurl' ) === $stored ) {
 			return null;
 		}
-		$noticed = (int) ( $state['address_changed_at'] ?? 0 );
-		if ( 0 === $noticed ) {
-			$noticed = Clock::now();
-			Settings::update_state( array( 'address_changed_at' => $noticed ) );
-		}
-		$time = wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $noticed );
+		$time = wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), self::noticed_at( $state ) );
 		/* translators: %s: when the change was noticed. */
 		$text = __( "This site's address changed since it connected to Xero. If this is a copy of the store, disconnect it here. If the store moved, switch syncing on again: documents not yet in Xero will be checked there before they are sent, and documents from %s, when this was noticed, are looked for again.", 'performant-accounting-sync-for-woocommerce' );
 		return self::line( 3, 'red', sprintf( $text, (string) $time ) );
+	}
+
+	/**
+	 * When the change was first noticed, as Unix time. SyncJob writes a UTC MySQL string; a value of all
+	 * digits is a Unix time written before that. A value that cannot be read counts as empty, and an empty
+	 * value is stored now, once, as the MySQL string SyncJob uses.
+	 *
+	 * @param array<string, mixed> $state Run state.
+	 * @return int
+	 */
+	private static function noticed_at( array $state ): int {
+		$value = (string) ( $state['address_changed_at'] ?? '' );
+		if ( '' !== $value ) {
+			$time = ctype_digit( $value ) ? (int) $value : (int) strtotime( $value . ' UTC' );
+			if ( $time > 0 ) {
+				return $time;
+			}
+		}
+		$now = Clock::now();
+		Settings::update_state( array( 'address_changed_at' => Clock::mysql( $now ) ) );
+		return $now;
 	}
 
 	/**

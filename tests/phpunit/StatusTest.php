@@ -7,6 +7,7 @@
 
 namespace Performant\AccountingSync\Tests;
 
+use Performant\AccountingSync\Core\Clock;
 use Performant\AccountingSync\Settings;
 use Performant\AccountingSync\Status;
 use Performant\AccountingSync\Vault;
@@ -30,6 +31,7 @@ final class StatusTest extends WP_UnitTestCase {
 
 	public function tear_down(): void {
 		Vault::forget();
+		Clock::reset();
 		wp_set_current_user( 0 );
 		parent::tear_down();
 	}
@@ -98,6 +100,42 @@ final class StatusTest extends WP_UnitTestCase {
 		$this->assertGreaterThan( 0, $noticed );
 		Settings::update_state( array( 'address_changed_at' => 1000 ) );
 		$this->assertStringContainsString( (string) wp_date( get_option( 'date_format' ), 1000 ), Status::header()['text'] );
+	}
+
+	/**
+	 * SyncJob writes address_changed_at as a UTC MySQL string; line 3 must show that date, not 1970.
+	 */
+	public function test_line_3_reads_the_mysql_time_sync_job_writes(): void {
+		$this->connect();
+		Settings::update_state(
+			array(
+				'siteurl'            => 'https://old.example',
+				'address_changed_at' => '2026-12-01 10:00:00',
+			)
+		);
+		$when = wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), strtotime( '2026-12-01 10:00:00 UTC' ) );
+		$text = Status::header()['text'];
+		$this->assertStringContainsString( (string) $when, $text );
+		$this->assertStringNotContainsString( '1970', $text );
+	}
+
+	/**
+	 * A change noticed now is stored as the MySQL string, once; later visits keep the first time.
+	 */
+	public function test_line_3_stores_the_noticed_time_as_mysql_once(): void {
+		$this->connect();
+		Settings::update_state( array( 'siteurl' => 'https://old.example' ) );
+		Clock::set_offset( 0 );
+		$before = Clock::mysql();
+		Status::header();
+		$after  = Clock::mysql();
+		$stored = (string) Settings::state()['address_changed_at'];
+		$this->assertMatchesRegularExpression( '/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $stored );
+		$this->assertGreaterThanOrEqual( 0, strcmp( $stored, $before ) );
+		$this->assertLessThanOrEqual( 0, strcmp( $stored, $after ) );
+		Clock::set_offset( 3600 );
+		Status::header();
+		$this->assertSame( $stored, Settings::state()['address_changed_at'] );
 	}
 
 	public function test_line_4_secrets_unreadable(): void {
