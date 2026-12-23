@@ -19,6 +19,116 @@ if ( ! class_exists( 'WC_Order_Item' ) ) {
 		public function get_taxes() {
 			return array();
 		}
+
+		/**
+		 * The stored name.
+		 *
+		 * @return string
+		 */
+		public function get_name() {
+			return '';
+		}
+
+		/**
+		 * The line total (product, shipping and fee items).
+		 *
+		 * @return string
+		 */
+		public function get_total() {
+			return '';
+		}
+
+		/**
+		 * The line's total tax (product, shipping and fee items).
+		 *
+		 * @return string
+		 */
+		public function get_total_tax() {
+			return '';
+		}
+
+		/**
+		 * One meta value.
+		 *
+		 * @param string $key Key.
+		 * @return mixed
+		 */
+		public function get_meta( $key ) {
+			return '';
+		}
+	}
+
+	class WC_Order_Item_Product extends WC_Order_Item {
+		/**
+		 * The product, or false once deleted.
+		 *
+		 * @return WC_Product|false
+		 */
+		public function get_product() {
+			return false;
+		}
+
+		/**
+		 * The variation id.
+		 *
+		 * @return int
+		 */
+		public function get_variation_id() {
+			return 0;
+		}
+
+		/**
+		 * The quantity.
+		 *
+		 * @return int|float
+		 */
+		public function get_quantity() {
+			return 0;
+		}
+	}
+
+	class WC_Order_Item_Shipping extends WC_Order_Item {
+		/**
+		 * The method title.
+		 *
+		 * @return string
+		 */
+		public function get_method_title() {
+			return '';
+		}
+	}
+
+	class WC_Product {
+		/**
+		 * The SKU.
+		 *
+		 * @return string
+		 */
+		public function get_sku() {
+			return '';
+		}
+
+		/**
+		 * Is it of this type?
+		 *
+		 * @param string|string[] $type Type.
+		 * @return bool
+		 */
+		public function is_type( $type ) {
+			return false;
+		}
+
+		/**
+		 * The parent product id.
+		 *
+		 * @return int
+		 */
+		public function get_parent_id() {
+			return 0;
+		}
+	}
+
+	class WC_DateTime extends DateTime {
 	}
 
 	abstract class WC_Abstract_Order {
@@ -66,6 +176,44 @@ if ( ! class_exists( 'WC_Order_Item' ) ) {
 		 */
 		public function get_order_number() {
 			return '';
+		}
+	}
+
+	class WC_Order extends WC_Abstract_Order {
+		/**
+		 * The order's total tax.
+		 *
+		 * @return string
+		 */
+		public function get_total_tax() {
+			return '';
+		}
+
+		/**
+		 * The order total.
+		 *
+		 * @return string
+		 */
+		public function get_total() {
+			return '';
+		}
+
+		/**
+		 * The currency.
+		 *
+		 * @return string
+		 */
+		public function get_currency() {
+			return '';
+		}
+
+		/**
+		 * When it was created.
+		 *
+		 * @return WC_DateTime|null
+		 */
+		public function get_date_created() {
+			return null;
 		}
 	}
 
@@ -138,6 +286,39 @@ if ( ! function_exists( 'wc_get_orders' ) ) {
 	 */
 	function as_has_scheduled_action( $hook, $args = null, $group = '' ) {
 		return false;
+	}
+}
+
+if ( ! function_exists( 'wc_get_product' ) ) {
+	/**
+	 * One product.
+	 *
+	 * @param int $id Id.
+	 * @return WC_Product|null|false
+	 */
+	function wc_get_product( $id ) {
+		return false;
+	}
+
+	/**
+	 * A variation's attributes, attribute_<name> => value.
+	 *
+	 * @param int $variation_id Id.
+	 * @return array<string, string>
+	 */
+	function wc_get_product_variation_attributes( $variation_id ) {
+		return array();
+	}
+
+	/**
+	 * An attribute's label.
+	 *
+	 * @param string          $name    Name.
+	 * @param WC_Product|null $product Product.
+	 * @return string
+	 */
+	function wc_attribute_label( $name, $product = null ) {
+		return '';
 	}
 }
 
