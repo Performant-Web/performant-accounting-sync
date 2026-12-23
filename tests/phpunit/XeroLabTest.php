@@ -171,4 +171,38 @@ final class XeroLabTest extends WP_UnitTestCase {
 		$this->assertStringNotContainsString( 'lab-access-', $encoded );
 		$this->assertStringNotContainsString( 'lab-client-secret', $encoded );
 	}
+
+	public function test_contact_routes(): void {
+		$this->exchange();
+		$get = fn( string $where ) => json_decode( wp_remote_retrieve_body( $this->api( '/api.xro/2.0/Contacts?where=' . rawurlencode( $where ) ) ), true )['Contacts'];
+
+		$found = $get( 'Name=="Web store customers"' );
+		$this->assertSame( array( 'c0000000-0000-4000-8000-000000000001' ), array_column( $found, 'ContactID' ) );
+		$this->assertSame( array(), $get( 'Name=="Nobody"' ) );
+
+		XeroLab::queue( 'contacts', array( 'none', 'two' ) );
+		$this->assertSame( array(), $get( 'Name=="Web store customers"' ) );
+		$this->assertCount( 2, $get( 'Name=="Web store customers"' ) );
+
+		$create = fn( string $name, string $key ) => wp_remote_post(
+			self::API . '/api.xro/2.0/Contacts',
+			array(
+				'headers' => array(
+					'Authorization'   => 'Bearer lab-access-1',
+					'xero-tenant-id'  => XeroLab::TENANT_ONE,
+					'Idempotency-Key' => $key,
+				),
+				'body'    => wp_json_encode( array( 'Name' => $name ) ),
+			)
+		);
+		$first  = json_decode( wp_remote_retrieve_body( $create( 'Shop sales', 'k1' ) ), true );
+		$second = json_decode( wp_remote_retrieve_body( $create( 'Shop sales', 'k1' ) ), true );
+		$this->assertSame( $first, $second );
+		$this->assertCount( 1, $get( 'Name=="Shop sales"' ) );
+
+		XeroLab::queue( 'contact_create', array( 'name-taken' ) );
+		$taken = $create( 'Shop sales', 'k2' );
+		$this->assertSame( 400, wp_remote_retrieve_response_code( $taken ) );
+		$this->assertStringContainsString( 'The contact name Shop sales is already assigned', wp_remote_retrieve_body( $taken ) );
+	}
 }
