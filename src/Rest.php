@@ -75,6 +75,23 @@ final class Rest {
 		self::route( 'POST', '/organisation', array( self::class, 'organisation' ), array( 'tenant_id' => $text ) );
 		self::route( 'POST', '/disconnect', array( self::class, 'disconnect' ) );
 		self::route( 'POST', '/lists/refresh', array( self::class, 'refresh_lists' ) );
+		self::route( 'GET', '/status', array( self::class, 'status' ) );
+	}
+
+	/**
+	 * GET /status: the header and the connection, without a secret, token, client id or tenant id.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public static function status(): array {
+		$tenant = OAuth::tenant();
+		return array(
+			'header'       => Status::header( Lifecycle::ensure() ),
+			'connected'    => null !== $tenant,
+			'organisation' => self::organisation_summary(),
+			'lists_ready'  => null !== $tenant && Lists::ready( $tenant['id'] ),
+			'sync_on'      => Settings::sync_on(),
+		);
 	}
 
 	/**
@@ -140,6 +157,7 @@ final class Rest {
 	 */
 	public static function disconnect(): array {
 		OAuth::disconnect();
+		Settings::update_state( array( 'address_changed_at' => null ) );
 		return array( 'disconnected' => true );
 	}
 

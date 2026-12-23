@@ -8,7 +8,7 @@ const PLUGIN = 'performant-accounting-sync-for-woocommerce/performant-accounting
 
 type Entry = { key: string; label: string };
 
-const OURS: Entry[] = [];
+const OURS: Entry[] = [ { key: 'admin.php?page=wc-admin → admin.php?page=performant-accounting', label: 'Accounting Sync' } ];
 
 async function menuSnapshot( page: Page ): Promise< Entry[] > {
 	await page.goto( '/wp-admin/index.php' );
