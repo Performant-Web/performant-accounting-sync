@@ -122,12 +122,14 @@ final class Screen {
 			(int) $header['line'],
 			esc_html( $header['text'] )
 		);
-		$tab = 'mapping' === self::query( 'tab' ) ? 'mapping' : 'connection';
+		$tab = in_array( self::query( 'tab' ), array( 'mapping', 'settings' ), true ) ? self::query( 'tab' ) : 'connection';
 		self::tabs( $tab );
 		self::notice();
 		echo '<div class="notice notice-error inline" data-perfacct-error hidden><p></p></div>';
 		if ( 'mapping' === $tab ) {
 			MappingTab::render();
+		} elseif ( 'settings' === $tab ) {
+			SettingsTab::render();
 		} else {
 			self::connection_tab();
 		}
@@ -143,6 +145,7 @@ final class Screen {
 		$tabs = array(
 			'mapping'    => __( 'Mapping and preview', 'performant-accounting-sync-for-woocommerce' ),
 			'connection' => __( 'Connection', 'performant-accounting-sync-for-woocommerce' ),
+			'settings'   => __( 'Settings', 'performant-accounting-sync-for-woocommerce' ),
 		);
 		echo '<nav class="nav-tab-wrapper">';
 		foreach ( $tabs as $key => $label ) {

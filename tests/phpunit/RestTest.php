@@ -23,7 +23,7 @@ require_once dirname( __DIR__ ) . '/fixtures/xero/XeroLab.php';
  */
 final class RestTest extends WP_UnitTestCase {
 
-	private const ROUTES = array( '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh', '/mapping', '/scan' );
+	private const ROUTES = array( '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh', '/mapping', '/scan', '/settings' );
 
 	/**
 	 * The administrator's id.

@@ -7,6 +7,7 @@
 
 namespace Performant\AccountingSync;
 
+use Performant\AccountingSync\Admin\SettingsTab;
 use Performant\AccountingSync\Jobs\Runner;
 use Performant\AccountingSync\Jobs\ScanJob;
 use Performant\AccountingSync\Xero\Lists;
@@ -90,6 +91,17 @@ final class Rest {
 			)
 		);
 		self::route( 'POST', '/scan', array( self::class, 'scan' ) );
+		self::route(
+			'POST',
+			'/settings',
+			array( self::class, 'save_settings' ),
+			array(
+				'trigger_status'      => $text,
+				'start_date'          => $text,
+				'shared_contact_name' => $text,
+				'keep_data'           => array( 'type' => array( 'string', 'boolean' ) ),
+			)
+		);
 		self::route( 'GET', '/status', array( self::class, 'status' ) );
 	}
 
@@ -149,6 +161,29 @@ final class Rest {
 		return array(
 			'saved'                => true,
 			'confirmation_cleared' => $had && '' === (string) $saved['confirmed_hash'],
+		);
+	}
+
+	/**
+	 * POST /settings: the Settings tab's fields (F7).
+	 *
+	 * @param WP_REST_Request $request The request.
+	 * @return array{saved:bool,confirmation_cleared:bool}|WP_Error
+	 */
+	public static function save_settings( WP_REST_Request $request ) {
+		$input = array();
+		foreach ( array( 'trigger_status', 'start_date', 'shared_contact_name', 'keep_data' ) as $key ) {
+			if ( null !== $request->get_param( $key ) ) {
+				$input[ $key ] = $request->get_param( $key );
+			}
+		}
+		$result = SettingsTab::save( $input );
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+		return array(
+			'saved'                => true,
+			'confirmation_cleared' => $result['confirmation_cleared'],
 		);
 	}
 
