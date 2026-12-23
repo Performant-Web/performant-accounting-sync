@@ -8,7 +8,12 @@
 namespace Performant\AccountingSync\Tests;
 
 use Performant\AccountingSync\Lifecycle;
+use Performant\AccountingSync\Settings;
+use Performant\AccountingSync\Vault;
+use Performant\AccountingSync\Xero\OAuth;
 use WP_UnitTestCase;
+
+require_once dirname( __DIR__ ) . '/fixtures/xero/XeroLab.php';
 
 // phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- Tests inspect our own tables.
 
@@ -26,6 +31,8 @@ class LifecycleTest extends WP_UnitTestCase {
 	}
 
 	public function tear_down() {
+		Vault::forget();
+		XeroLab::stop();
 		$this->wipe();
 		parent::tear_down();
 	}
@@ -155,5 +162,80 @@ class LifecycleTest extends WP_UnitTestCase {
 		$this->assertFalse( get_option( 'perfacct_credentials', false ) );
 		$this->assertFalse( get_option( 'perfacct_tokens', false ) );
 		$this->assertFalse( get_transient( 'perfacct_oauth_1' ) );
+	}
+	/**
+	 * Requests seen by watch().
+	 *
+	 * @var array<int, array{path:string,timeout:mixed}>
+	 */
+	private array $watched = array();
+
+	/**
+	 * Connect through the lab, then note the path and timeout of every later request.
+	 */
+	private function connect_and_watch(): void {
+		XeroLab::start();
+		Lifecycle::activate();
+		OAuth::save_credentials( XeroLab::CLIENT_ID, XeroLab::CLIENT_SECRET );
+		OAuth::authorize_url( 1 );
+		OAuth::callback( array( 'state' => (string) get_transient( 'perfacct_oauth_1' ) ), 1 );
+		$this->assertTrue( OAuth::is_connected() );
+		$this->watched = array();
+		add_filter( 'pre_http_request', array( $this, 'watch' ), 0, 3 );
+	}
+
+	/**
+	 * Note a request; let the lab answer it.
+	 *
+	 * @param mixed  $preempt Earlier answer.
+	 * @param array  $args    Request arguments.
+	 * @param string $url     Request URL.
+	 * @return mixed
+	 */
+	public function watch( $preempt, $args, $url ) {
+		$this->watched[] = array(
+			'path'    => (string) wp_parse_url( $url, PHP_URL_PATH ),
+			'timeout' => $args['timeout'] ?? null,
+		);
+		return $preempt;
+	}
+
+	public function test_uninstall_while_connected_revokes_once_with_a_5_second_timeout() {
+		$this->connect_and_watch();
+		Lifecycle::uninstall();
+		XeroLab::stop();
+		$this->assertSame(
+			array(
+				array(
+					'path'    => '/connect/revocation',
+					'timeout' => 5,
+				),
+			),
+			$this->watched
+		);
+		$this->assertFalse( get_option( Vault::TOKENS, false ) );
+	}
+
+	public function test_uninstall_goes_on_when_the_revoke_times_out() {
+		$this->connect_and_watch();
+		XeroLab::queue( 'revoke', array( 'timeout' ) );
+		Lifecycle::uninstall();
+		XeroLab::stop();
+		$this->assertCount( 1, $this->watched );
+		global $wpdb;
+		$left = $wpdb->get_col( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE '%perfacct%' AND option_name NOT LIKE 'perfacct\\_test%'" );
+		$this->assertSame( array(), array_values( array_filter( $left, static fn( $n ) => false === strpos( $n, 'cron' ) ) ) );
+		$this->assertFalse( $this->table_exists( Lifecycle::records_table() ) );
+		$this->assertFalse( OAuth::is_connected() );
+		$this->assertSame( array(), Settings::state() );
+	}
+
+	public function test_uninstall_with_unreadable_tokens_makes_no_request() {
+		$this->connect_and_watch();
+		update_option( Vault::TOKENS, 'v1:not-decryptable', false );
+		Lifecycle::uninstall();
+		XeroLab::stop();
+		$this->assertSame( array(), $this->watched );
+		$this->assertFalse( get_option( Vault::TOKENS, false ) );
 	}
 }
