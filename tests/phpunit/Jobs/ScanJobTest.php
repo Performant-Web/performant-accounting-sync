@@ -50,15 +50,58 @@ class ScanJobTest extends WP_UnitTestCase {
 		return $order->save();
 	}
 
+	/**
+	 * Start a scan and let Action Scheduler's runner process it, as WP-Cron would.
+	 *
+	 * @return int Number of batch actions that completed.
+	 */
 	private function run_all(): int {
 		$this->assertTrue( ScanJob::start() );
+		$runs = 0;
+		while ( $runs < 20 && $this->scan_queued() ) {
+			\ActionScheduler::runner()->run( 'test' );
+			++$runs;
+		}
+		return count( $this->scan_actions( \ActionScheduler_Store::STATUS_COMPLETE ) );
+	}
+
+	/**
+	 * Drive the batches without the runner: the test's clock is ahead of real time, so a
+	 * successor scheduled at the test clock is not yet due for the runner.
+	 *
+	 * @return int Number of batches run.
+	 */
+	private function run_batches_directly(): int {
+		$this->assertTrue( ScanJob::start() );
 		$batches = 0;
-		while ( Runner::pending( ScanJob::HOOK ) && $batches < 20 ) {
+		while ( $batches < 20 && Runner::pending( ScanJob::HOOK ) ) {
 			as_unschedule_all_actions( ScanJob::HOOK, null, 'perfacct' );
 			ScanJob::batch();
 			++$batches;
 		}
 		return $batches;
+	}
+
+	private function scan_queued(): bool {
+		return array() !== $this->scan_actions( \ActionScheduler_Store::STATUS_PENDING );
+	}
+
+	/**
+	 * Action ids for the scan hook with the given status.
+	 *
+	 * @param string $status Action Scheduler status.
+	 * @return array<int, int>
+	 */
+	private function scan_actions( string $status ): array {
+		return as_get_scheduled_actions(
+			array(
+				'hook'     => ScanJob::HOOK,
+				'group'    => 'perfacct',
+				'status'   => $status,
+				'per_page' => -1,
+			),
+			'ids'
+		);
 	}
 
 	private function sets(): array {
@@ -114,7 +157,7 @@ class ScanJobTest extends WP_UnitTestCase {
 			10,
 			1
 		);
-		$batches = $this->run_all();
+		$batches = $this->run_batches_directly();
 		$this->assertGreaterThan( 1, $batches );
 		$this->assertSame( 5, $this->sets()['4']['orders'] );
 	}
