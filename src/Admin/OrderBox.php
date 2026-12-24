@@ -82,7 +82,7 @@ final class OrderBox {
 	 * @param array<string, string> $seen    Organisation names by id.
 	 */
 	private static function item( array $row, string $current, array $seen ): void {
-		$view = Status::record_view( $row );
+		$view = RecordView::record_view( $row );
 		$doc  = 'refund' === $row['doc_type']
 			/* translators: %s: the refund's id. */
 			? sprintf( __( 'Refund #%s', 'performant-accounting-sync-for-woocommerce' ), (string) $row['doc_id'] )
@@ -92,7 +92,7 @@ final class OrderBox {
 			echo ' (' . esc_html( (string) ( $seen[ $row['tenant_id'] ] ?? $row['tenant_id'] ) ) . ')';
 		}
 		$number = (string) ( $row['xero_number'] ?? '' );
-		$url    = Status::xero_url( $row );
+		$url    = RecordView::xero_url( $row );
 		if ( '' !== $number && '' !== $url ) {
 			echo '<br><a href="' . esc_url( $url ) . '" target="_blank" rel="noopener noreferrer">' . esc_html( $number ) . '</a>';
 		} elseif ( '' !== $number ) {
@@ -112,6 +112,6 @@ final class OrderBox {
 			return __( 'Not connected to Xero.', 'performant-accounting-sync-for-woocommerce' );
 		}
 		/* translators: %s: the trigger status's label. */
-		return sprintf( __( 'Not sent to Xero. Orders are recorded when they reach %s while syncing is on.', 'performant-accounting-sync-for-woocommerce' ), Status::trigger_label() );
+		return sprintf( __( 'Not sent to Xero. Orders are recorded when they reach %s while syncing is on.', 'performant-accounting-sync-for-woocommerce' ), RecordView::trigger_label() );
 	}
 }

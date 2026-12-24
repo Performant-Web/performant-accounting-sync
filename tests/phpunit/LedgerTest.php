@@ -216,4 +216,92 @@ class LedgerTest extends WP_UnitTestCase {
 		$this->assertSame( 0, (int) Ledger::get( $other_id )['lookup_first'] );
 		$this->assertSame( 0, (int) Ledger::get( $other_id )['version'] );
 	}
+
+	/**
+	 * Insert a record of tenant-1.
+	 *
+	 * @param string               $date  doc_date, UTC.
+	 * @param array<string, mixed> $extra Other columns.
+	 */
+	private function put( string $date, array $extra = array() ): void {
+		global $wpdb;
+		static $n = 5000;
+		++$n;
+		$wpdb->insert(
+			Lifecycle::records_table(),
+			$extra + array(
+				'tenant_id'  => 'tenant-1',
+				'doc_type'   => 'order',
+				'doc_id'     => $n,
+				'order_id'   => $n,
+				'doc_number' => (string) $n,
+				'doc_date'   => $date,
+				'wc_total'   => '10.0000',
+				'currency'   => 'CAD',
+				'reference'  => 'r' . $n,
+				'status'     => 'created',
+				'created_at' => $date,
+				'updated_at' => $date,
+			)
+		);
+	}
+
+	public function test_counts_and_page_use_the_site_time_zone_bounds(): void {
+		update_option( 'timezone_string', 'America/Toronto' );
+		$this->put( '2026-03-11 03:30:00' ); // 23:30 on 10 March in Toronto (EDT).
+		$this->put( '2026-03-11 04:30:00' ); // 00:30 on 11 March: outside.
+		$parsed = \Performant\AccountingSync\Admin\ReconciliationTab::parse(
+			array(
+				'tenant' => 'tenant-1',
+				'from'   => '2026-03-10',
+				'to'     => '2026-03-10',
+			)
+		);
+		$f      = $parsed['filters'];
+		$this->assertSame( array( 'created' => 1 ), Ledger::counts( 'tenant-1', $f['from'], $f['to'] ) );
+		$page = Ledger::page( $f, 1 );
+		$this->assertSame( 1, $page['total'] );
+		$this->assertSame( '2026-03-11 03:30:00', $page['rows'][0]['doc_date'] );
+	}
+
+	public function test_change_filter_lists_only_unresolved_changes(): void {
+		$d = '2026-03-01 10:00:00';
+		$this->put( $d, array( 'wc_change' => 'total' ) );
+		$this->put( $d, array( 'status' => 'created_mismatch' ) );
+		$this->put(
+			$d,
+			array(
+				'wc_change'   => 'total',
+				'resolved_at' => $d,
+			)
+		);
+		$this->put( $d );
+		$filters = array(
+			'tenant' => 'tenant-1',
+			'from'   => '2026-01-01 00:00:00',
+			'to'     => '2026-12-31 23:59:59',
+			'change' => true,
+		);
+		$this->assertSame( 2, Ledger::page( $filters, 1 )['total'] );
+	}
+
+	public function test_pages_of_fifty_newest_first_and_a_page_past_the_end(): void {
+		for ( $i = 0; $i < 51; $i++ ) {
+			$this->put( gmdate( 'Y-m-d H:i:s', 1772000000 + $i * 60 ) );
+		}
+		$filters = array(
+			'tenant' => 'tenant-1',
+			'from'   => '2000-01-01 00:00:00',
+			'to'     => '2100-01-01 00:00:00',
+		);
+		$first   = Ledger::page( $filters, 1 );
+		$this->assertCount( 50, $first['rows'] );
+		$this->assertSame( 51, $first['total'] );
+		$second = Ledger::page( $filters, 2 );
+		$this->assertCount( 1, $second['rows'] );
+		$this->assertGreaterThan( $second['rows'][0]['doc_date'], $first['rows'][49]['doc_date'] );
+		$past = Ledger::page( $filters, 3 );
+		$this->assertSame( array(), $past['rows'] );
+		$this->assertSame( 51, $past['total'] );
+	}
 }
