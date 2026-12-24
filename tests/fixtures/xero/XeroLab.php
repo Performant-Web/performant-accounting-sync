@@ -198,6 +198,9 @@ final class XeroLab {
 		}
 		$state = self::load();
 		$route = self::ROUTES[ $method . ' ' . $path ] ?? '';
+		if ( '' === $route && 'GET' === $method && 1 === preg_match( '#^/api\.xro/2\.0/CreditNotes/[0-9a-f-]+$#i', $path ) ) {
+			$route = 'credit_one';
+		}
 		if ( '' === $route ) {
 			return self::answer( 404, array( 'Message' => "Xero lab: no answer for {$method} {$path}" ), $host, $state );
 		}
@@ -212,6 +215,7 @@ final class XeroLab {
 		$json          = json_decode( is_string( $args['body'] ?? null ) ? $args['body'] : '', true );
 		self::$request = array(
 			'query' => $query,
+			'url'   => $url,
 			'json'  => is_array( $json ) ? $json : array(),
 			'key'   => (string) ( $headers['idempotency-key'] ?? '' ),
 		);
@@ -259,6 +263,9 @@ final class XeroLab {
 		}
 		if ( 'invoice_create' === $route || 'credit_create' === $route ) {
 			return self::invoice( $host, $state, 'credit_create' === $route );
+		}
+		if ( 'credit_one' === $route ) {
+			return self::invoices( $host, $state, true, array( basename( (string) wp_parse_url( self::$request['url'], PHP_URL_PATH ) ) ) );
 		}
 		if ( in_array( $route, array( 'invoice_list', 'invoice_label', 'credit_list', 'credit_label' ), true ) ) {
 			return self::invoices( $host, $state, str_starts_with( $route, 'credit' ) );
@@ -314,7 +321,11 @@ final class XeroLab {
 	 * @param bool                 $credit GET CreditNotes: the credit notes, not the invoices.
 	 * @return array<string, mixed>
 	 */
-	private static function invoices( string $host, array $state, bool $credit = false ): array {
+	private static function invoices( string $host, array $state, bool $credit = false, array $only = array() ): array {
+		$ids = $only ? $only : array_filter( explode( ',', (string) ( self::$request['query']['IDs'] ?? '' ) ) );
+		if ( $ids ) {
+			return self::by_ids( $host, $state, $credit, $ids, (bool) $only );
+		}
 		$where = (string) ( self::$request['query']['where'] ?? '' );
 		$text  = '((?:[^"\\\\]|\\\\.)*)';
 		$exact = 1 === preg_match( '/^Reference=="' . $text . '"$/', $where, $m );
@@ -342,6 +353,36 @@ final class XeroLab {
 	}
 
 	/**
+	 * A read by ids: the entries held with those ids, whatever their status (Invoices?IDs=a,b; CreditNotes/<id>).
+	 *
+	 * @param string               $host   Request host.
+	 * @param array<string, mixed> $state  The lab's state.
+	 * @param bool                 $credit Credit notes.
+	 * @param array<int, string>   $ids    Ids asked for.
+	 * @param bool                 $one    A read of one id: Xero answers 404 for an unknown one.
+	 * @return array<string, mixed>
+	 */
+	private static function by_ids( string $host, array $state, bool $credit, array $ids, bool $one ): array {
+		$found = array();
+		foreach ( (array) ( $state[ $credit ? 'credit_notes' : 'invoices' ] ?? array() ) as $invoice ) {
+			if ( in_array( $invoice['{id}'], $ids, true ) ) {
+				$found[] = array(
+					( $credit ? 'CreditNoteID' : 'InvoiceID' )         => $invoice['{id}'],
+					( $credit ? 'CreditNoteNumber' : 'InvoiceNumber' ) => $invoice['{number}'],
+					'Reference'     => $invoice['{reference}'],
+					'Status'        => $invoice['{status}'] ?? 'DRAFT',
+					'Total'         => $invoice['{total}'],
+					'Contact'       => array( 'ContactID' => $invoice['{contact}'] ),
+				);
+			}
+		}
+		if ( $one && ! $found ) {
+			return self::answer( 404, array( 'Message' => 'Not found' ), $host, $state );
+		}
+		return self::answer( 200, array( $credit ? 'CreditNotes' : 'Invoices' => $found ), $host, $state );
+	}
+
+	/**
 	 * Plant an invoice in the lab (another installation's, deleted, hand-typed).
 	 *
 	 * @param string $reference Its Reference.
@@ -354,7 +395,7 @@ final class XeroLab {
 		$set            = $credit ? 'credit_notes' : 'invoices';
 		$number         = count( $state[ $set ] ?? array() ) + 1;
 		$state[ $set ][] = array(
-			'{id}'        => sprintf( 'a0000000-0000-4000-8000-%012d', $number ),
+			'{id}'        => sprintf( ( $credit ? 'c' : 'a' ) . '0000000-0000-4000-8000-%012d', $number ),
 			'{number}'    => ( $credit ? 'CN-' : 'INV-' ) . $number,
 			'{reference}' => $reference,
 			'{total}'     => number_format( (float) $total, 2, '.', '' ),

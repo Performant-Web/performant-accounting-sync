@@ -25,11 +25,12 @@ final class OwnerActions {
 	 * The statuses each owner action may start from (SPEC F5 row actions).
 	 */
 	private const STATUSES = array(
-		'retry'       => array( 'failed' ),
-		'look-again'  => array( 'needs_check' ),
-		'send-anyway' => array( 'needs_check' ),
-		'handled'     => array( 'failed', 'needs_manual', 'needs_check', 'needs_mapping', 'waiting_order' ),
-		'resolve'     => array( 'created_mismatch', 'created', 'found_existing' ),
+		'retry'        => array( 'failed' ),
+		'look-again'   => array( 'needs_check' ),
+		'send-anyway'  => array( 'needs_check' ),
+		'handled'      => array( 'failed', 'needs_manual', 'needs_check', 'needs_mapping', 'waiting_order' ),
+		'resolve'      => array( 'created_mismatch', 'created', 'found_existing' ),
+		'create-again' => array( 'created_mismatch', 'created', 'found_existing' ),
 	);
 
 	/**
@@ -37,7 +38,7 @@ final class OwnerActions {
 	 *
 	 * @param int    $id      Record id.
 	 * @param int    $version The version the page showed.
-	 * @param string $action  retry|look-again|send-anyway|handled|resolve.
+	 * @param string $action  retry|look-again|send-anyway|handled|resolve|create-again.
 	 * @param int    $user_id The user.
 	 * @return true|WP_Error Codes: perfacct_not_found, perfacct_wrong_status, perfacct_read_only, perfacct_changed, perfacct_not_connected, perfacct_unanswered.
 	 */
@@ -47,6 +48,7 @@ final class OwnerActions {
 			return self::refusal( 'perfacct_not_found', 'No record with that ID.', 404 );
 		}
 		$allowed = in_array( $row['status'], self::STATUSES[ $action ], true )
+			&& ( 'create-again' !== $action || in_array( $row['xero_status'] ?? '', array( 'DELETED', 'VOIDED' ), true ) )
 			&& ( 'resolve' !== $action || ( empty( $row['resolved_at'] ) && ( 'created_mismatch' === $row['status'] || 'none' !== $row['wc_change'] ) ) );
 		if ( ! $allowed ) {
 			return self::refusal( 'perfacct_wrong_status', "This action isn't available for this record.", 409 );
@@ -66,7 +68,7 @@ final class OwnerActions {
 		if ( ! $won ) {
 			return self::refusal( 'perfacct_changed', 'This record changed; reload the page.', 409 );
 		}
-		if ( 'retry' === $action || 'send-anyway' === $action ) {
+		if ( in_array( $action, array( 'retry', 'send-anyway', 'create-again' ), true ) ) {
 			SyncJob::kick();
 		}
 		return true;
@@ -97,6 +99,19 @@ final class OwnerActions {
 					'label_checked' => 1,
 					'lookup_fails'  => 0,
 					'message'       => null,
+				);
+			case 'create-again':
+				return array(
+					'status'        => 'waiting',
+					'attempt'       => $attempt + 1,
+					'lookup_first'  => 0,
+					'label_checked' => 1,
+					'lookup_fails'  => 0,
+					'message'       => null,
+					'xero_id'       => null,
+					'xero_number'   => null,
+					'xero_total'    => null,
+					'xero_status'   => null,
 				);
 			case 'handled':
 				return array(

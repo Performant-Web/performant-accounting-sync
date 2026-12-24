@@ -91,6 +91,16 @@ class LedgerTest extends WP_UnitTestCase {
 		$this->assertCount( 1, Ledger::for_order( 1001 ) );
 	}
 
+	public function test_set_xero_status_writes_only_while_the_record_has_an_entry() {
+		$id = Ledger::insert( array_merge( $this->row(), array( 'status' => 'created' ) ) )['id'];
+		$this->assertTrue( Ledger::set_xero_status( $id, 'PAID' ) );
+		$this->assertSame( 'PAID', Ledger::get( $id )['xero_status'] );
+		$this->assertSame( 0, (int) Ledger::get( $id )['version'] );
+		Ledger::write( $id, 0, array( 'status' => 'waiting' ) );
+		$this->assertFalse( Ledger::set_xero_status( $id, 'VOIDED' ) );
+		$this->assertSame( 'PAID', Ledger::get( $id )['xero_status'] );
+	}
+
 	public function test_write_is_compare_and_set() {
 		$id      = Ledger::insert( $this->row() )['id'];
 		$changes = array(

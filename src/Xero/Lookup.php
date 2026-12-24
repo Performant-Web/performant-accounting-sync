@@ -40,6 +40,72 @@ final class Lookup {
 	}
 
 	/**
+	 * Check in Xero (SPEC F5): read the Xero status of records that have an entry, and store it.
+	 * Invoices go in one GET by ids; credit notes one GET each (§15 item 5). Any failure writes nothing.
+	 *
+	 * @param Client                           $client  Client.
+	 * @param array<int, array<string, mixed>> $records Ledger rows with an entry (50 at most).
+	 * @return array{ok:bool,missing:array<int,int>} ok false when a call failed; ids Xero did not answer for.
+	 */
+	public static function statuses( Client $client, array $records ): array {
+		$answers = array();
+		$invoice = array_filter( $records, static fn( $r ) => 'refund' !== $r['doc_type'] );
+		if ( $invoice ) {
+			$result = $client->get( '/api.xro/2.0/Invoices', array( 'IDs' => implode( ',', array_column( $invoice, 'xero_id' ) ) ) );
+			if ( 'ok' !== $result['kind'] ) {
+				return array(
+					'ok'      => false,
+					'missing' => array(),
+				);
+			}
+			$answers = (array) ( $result['data']['Invoices'] ?? array() );
+		}
+		foreach ( $records as $record ) {
+			if ( 'refund' !== $record['doc_type'] ) {
+				continue;
+			}
+			$result = $client->get( '/api.xro/2.0/CreditNotes/' . rawurlencode( (string) $record['xero_id'] ), array(), array( 'record' => (int) $record['id'] ) );
+			if ( 'ok' !== $result['kind'] ) {
+				return array(
+					'ok'      => false,
+					'missing' => array(),
+				);
+			}
+			$answers = array_merge( $answers, (array) ( $result['data']['CreditNotes'] ?? array() ) );
+		}
+		return self::store_statuses( $records, $answers );
+	}
+
+	/**
+	 * Write each answered entry's status; the records Xero did not answer for are reported.
+	 *
+	 * @param array<int, array<string, mixed>> $records Ledger rows asked about.
+	 * @param array<int, mixed>                $answers Xero's entries.
+	 * @return array{ok:bool,missing:array<int,int>}
+	 */
+	private static function store_statuses( array $records, array $answers ): array {
+		$by_id = array();
+		foreach ( $answers as $entry ) {
+			if ( is_array( $entry ) ) {
+				$by_id[ (string) ( $entry['InvoiceID'] ?? $entry['CreditNoteID'] ?? '' ) ] = (string) ( $entry['Status'] ?? '' );
+			}
+		}
+		$missing = array();
+		foreach ( $records as $record ) {
+			$status = $by_id[ (string) $record['xero_id'] ] ?? '';
+			if ( '' === $status ) {
+				$missing[] = (int) $record['id'];
+				continue;
+			}
+			Ledger::set_xero_status( (int) $record['id'], $status );
+		}
+		return array(
+			'ok'      => true,
+			'missing' => $missing,
+		);
+	}
+
+	/**
 	 * The label: the stored reference before its ` [`.
 	 *
 	 * @param array<string, mixed> $record The ledger row.

@@ -208,6 +208,21 @@ final class Ledger {
 	}
 
 	/**
+	 * Store the status Xero showed for the record's entry. A plain write of that one column, only while the
+	 * record still has an entry; it changes no status, so `version` stays (SPEC F5 Check in Xero).
+	 *
+	 * @param int    $id     Row id.
+	 * @param string $status Xero's Status, e.g. AUTHORISED.
+	 * @return bool True when a row was written.
+	 */
+	public static function set_xero_status( int $id, string $status ): bool {
+		global $wpdb;
+		$table = Lifecycle::records_table();
+		$sql   = $wpdb->prepare( "UPDATE `{$table}` SET xero_status = %s WHERE id = %d AND status IN ( 'created', 'created_mismatch', 'found_existing' )", substr( $status, 0, 12 ), $id ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		return 1 === $wpdb->query( $sql ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
+	}
+
+	/**
 	 * The order hook (F4 Record lifecycle): re-evaluate the order's refund records that wait on it or were cut off by it.
 	 *
 	 * @param string $tenant_id Xero tenant id.

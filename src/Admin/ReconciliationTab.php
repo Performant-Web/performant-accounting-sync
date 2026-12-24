@@ -116,6 +116,7 @@ final class ReconciliationTab {
 			'wc_total'     => (string) $row['wc_total'],
 			'xero_number'  => (string) ( $row['xero_number'] ?? '' ),
 			'xero_url'     => RecordView::xero_url( $row ),
+			'xero_status'  => (string) ( $row['xero_status'] ?? '' ),
 			'xero_total'   => null === $row['xero_total'] ? '' : (string) $row['xero_total'],
 			'status'       => (string) $row['status'],
 			'label'        => $view['label'],
@@ -165,8 +166,28 @@ final class ReconciliationTab {
 		}
 		self::counts( $counts, $parsed );
 		$page = Ledger::page( $f, $parsed['page'] );
+		self::check_button( $page['rows'], null === $tenant || $tenant['id'] === $f['tenant'] );
 		self::table( $page['rows'], null === $tenant || $tenant['id'] === $f['tenant'] );
 		self::pagination( $page['total'], $parsed );
+	}
+
+	/**
+	 * The Check in Xero button, when connected and the page has a row with an entry.
+	 *
+	 * @param array<int, array<string, mixed>> $rows    Ledger rows of the page.
+	 * @param bool                             $current Whether they are the current organisation's.
+	 */
+	private static function check_button( array $rows, bool $current ): void {
+		$ids = array();
+		foreach ( $rows as $row ) {
+			if ( ! empty( $row['xero_id'] ) && in_array( $row['status'], array( 'created', 'created_mismatch', 'found_existing' ), true ) ) {
+				$ids[] = (int) $row['id'];
+			}
+		}
+		if ( ! $current || ! $ids || ! OAuth::client() ) {
+			return;
+		}
+		echo '<p><button type="button" class="button" data-perfacct-check-ids="' . esc_attr( (string) wp_json_encode( array_slice( $ids, 0, 50 ) ) ) . '">' . esc_html__( 'Check in Xero', 'performant-accounting-sync-for-woocommerce' ) . '</button></p>';
 	}
 
 	/**
@@ -268,6 +289,9 @@ final class ReconciliationTab {
 		$doc  = '' !== $r['document_url'] ? '<a href="' . esc_url( $r['document_url'] ) . '">' . esc_html( $name ) . '</a>' : esc_html( $name );
 		$time = (int) strtotime( $r['date'] . ' UTC' );
 		$xero = '' !== $r['xero_url'] ? '<a href="' . esc_url( $r['xero_url'] ) . '" target="_blank" rel="noopener noreferrer">' . esc_html( $r['xero_number'] ) . '</a>' : esc_html( $r['xero_number'] );
+		if ( '' !== $r['xero_status'] && '' !== $r['xero_number'] ) {
+			$xero .= '<br><small data-perfacct-xero-status>' . esc_html( $r['xero_status'] ) . '</small>';
+		}
 		echo '<tr data-perfacct-record="' . (int) $r['id'] . '" data-perfacct-status="' . esc_attr( $r['status'] ) . '">';
 		echo '<td>' . wp_kses_post( $doc ) . '</td>';
 		echo '<td>' . esc_html( (string) wp_date( get_option( 'date_format' ), $time ) ) . '</td>';

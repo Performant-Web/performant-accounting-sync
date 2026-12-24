@@ -224,12 +224,16 @@ final class RecordView {
 		if ( $current && ( 'created_mismatch' === $status || 'none' !== $r['wc_change'] ) && ! $r['resolved'] && in_array( $status, array( 'created_mismatch', 'created', 'found_existing' ), true ) ) {
 			$buttons['resolve'] = array( $status );
 		}
+		if ( $current && in_array( $status, array( 'created', 'created_mismatch', 'found_existing' ), true ) && in_array( $row['xero_status'] ?? '', array( 'DELETED', 'VOIDED' ), true ) ) {
+			$buttons['create-again'] = array( $status );
+		}
 		$labels = array(
-			'retry'       => __( 'Retry', 'performant-accounting-sync-for-woocommerce' ),
-			'look-again'  => __( 'Look again', 'performant-accounting-sync-for-woocommerce' ),
-			'send-anyway' => __( 'Send anyway', 'performant-accounting-sync-for-woocommerce' ),
-			'handled'     => __( 'Mark handled', 'performant-accounting-sync-for-woocommerce' ),
-			'resolve'     => __( 'Mark resolved', 'performant-accounting-sync-for-woocommerce' ),
+			'create-again' => __( 'Create again', 'performant-accounting-sync-for-woocommerce' ),
+			'retry'        => __( 'Retry', 'performant-accounting-sync-for-woocommerce' ),
+			'look-again'   => __( 'Look again', 'performant-accounting-sync-for-woocommerce' ),
+			'send-anyway'  => __( 'Send anyway', 'performant-accounting-sync-for-woocommerce' ),
+			'handled'      => __( 'Mark handled', 'performant-accounting-sync-for-woocommerce' ),
+			'resolve'      => __( 'Mark resolved', 'performant-accounting-sync-for-woocommerce' ),
 		);
 		foreach ( $buttons as $action => $statuses ) {
 			if ( ! in_array( $status, $statuses, true ) ) {
@@ -239,6 +243,11 @@ final class RecordView {
 			if ( 'send-anyway' === $action ) {
 				/* translators: %s: the document. */
 				$confirm = ' data-perfacct-confirm="' . esc_attr( sprintf( __( 'Create a new draft for %s? Only do this if it is not in Xero.', 'performant-accounting-sync-for-woocommerce' ), (string) $r['document'] ) ) . '"';
+			}
+			if ( 'create-again' === $action ) {
+				$was = 'VOIDED' === $row['xero_status'] ? __( 'voided', 'performant-accounting-sync-for-woocommerce' ) : __( 'deleted', 'performant-accounting-sync-for-woocommerce' );
+				/* translators: 1: Xero number, 2: deleted or voided, 3: the document. */
+				$confirm = ' data-perfacct-confirm="' . esc_attr( sprintf( __( 'Xero shows %1$s as %2$s. Create a new draft for %3$s?', 'performant-accounting-sync-for-woocommerce' ), (string) $row['xero_number'], $was, (string) $r['document'] ) ) . '"';
 			}
 			$out[] = '<button type="button" class="button" data-perfacct-action="POST /records/' . (int) $r['id'] . '/' . $action . '" data-perfacct-version="' . (int) $r['version'] . '"' . $confirm . '>' . esc_html( $labels[ $action ] ) . '</button>';
 		}
