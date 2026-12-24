@@ -326,7 +326,7 @@ final class RestTest extends WP_UnitTestCase {
 	}
 
 	public function test_record_actions_refuse_a_subscriber_and_a_logged_out_caller(): void {
-		foreach ( array( 'retry', 'look-again', 'send-anyway', 'handled', 'resolve' ) as $action ) {
+		foreach ( array( 'retry', 'look-again', 'send-anyway', 'handled', 'resolve', 'create-again' ) as $action ) {
 			wp_set_current_user( self::factory()->user->create( array( 'role' => 'subscriber' ) ) );
 			$this->assertSame( 403, $this->post( "/records/1/{$action}", array( 'version' => 0 ) )->get_status() );
 			wp_set_current_user( 0 );
@@ -364,6 +364,86 @@ final class RestTest extends WP_UnitTestCase {
 		$this->assertSame( 200, $response->get_status() );
 		$this->assertSame( 2, $response->get_data()['flagged'] );
 		$this->assertSame( '2 documents will be checked in Xero before they are sent.', $response->get_data()['message'] );
+	}
+
+	/**
+	 * A connected tenant's record with an entry in Xero.
+	 *
+	 * @param string $status      Record status.
+	 * @param string $xero_status Xero's status as read.
+	 * @param string $tenant      Tenant id ('' for the connected one).
+	 */
+	private function entry_record( string $status, string $xero_status, string $tenant = '' ): int {
+		global $wpdb;
+		Lifecycle::install();
+		$n     = 7000 + (int) $wpdb->get_var( 'SELECT COUNT(*) FROM `' . Lifecycle::records_table() . '`' ); // phpcs:ignore WordPress.DB
+		$id    = (int) Ledger::insert(
+			array(
+				'tenant_id'  => '' === $tenant ? OAuth::tenant()['id'] : $tenant,
+				'doc_type'   => 'order',
+				'doc_id'     => $n,
+				'order_id'   => $n,
+				'doc_number' => (string) $n,
+				'doc_date'   => '2026-01-01 00:00:00',
+				'wc_total'   => '10.00',
+				'currency'   => 'GBP',
+				'reference'  => 'WC-' . $n . ' [9f8e7d6c-o' . $n . ']',
+				'status'     => $status,
+			)
+		)['id'];
+		$entry = array(
+			'xero_id'     => 'a0000000-0000-4000-8000-000000000001',
+			'xero_number' => 'INV-1',
+			'xero_status' => $xero_status,
+		);
+		$wpdb->update( Lifecycle::records_table(), $entry, array( 'id' => $id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return $id;
+	}
+
+	public function test_check_refuses_51_ids_and_a_bad_list_and_needs_a_connection(): void {
+		$this->assertSame( 'perfacct_not_connected', $this->code( $this->post( '/records/check', array( 'ids' => array( 1 ) ) ) ) );
+		$this->assertSame( 'perfacct_too_many', $this->code( $this->post( '/records/check', array( 'ids' => range( 1, 51 ) ) ) ) );
+		$this->assertSame( 'perfacct_bad_ids', $this->code( $this->post( '/records/check', array( 'ids' => array() ) ) ) );
+		$this->assertSame( 'perfacct_bad_ids', $this->code( $this->post( '/records/check', array( 'ids' => array( 'x' ) ) ) ) );
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'subscriber' ) ) );
+		$this->assertSame( 403, $this->post( '/records/check', array( 'ids' => array( 1 ) ) )->get_status() );
+		wp_set_current_user( 0 );
+		$this->assertSame( 401, $this->post( '/records/check', array( 'ids' => array( 1 ) ) )->get_status() );
+	}
+
+	public function test_check_makes_no_call_for_a_waiting_record(): void {
+		$this->connect_through( 'one' );
+		$id     = $this->entry_record( 'waiting', 'DRAFT' );
+		$before = count( XeroLab::requests() );
+		$answer = $this->post( '/records/check', array( 'ids' => array( $id ) ) );
+		$this->assertSame( 200, $answer->get_status() );
+		$this->assertSame( $before, count( XeroLab::requests() ) );
+		$this->assertSame( 'DRAFT', Ledger::get( $id )['xero_status'] );
+	}
+
+	public function test_check_stores_the_status_and_create_again_resets_the_record(): void {
+		$this->connect_through( 'one' );
+		XeroLab::seed_invoice( 'x', '10.00', 'DELETED' );
+		$id = $this->entry_record( 'created', 'AUTHORISED' );
+		$this->assertSame( 'perfacct_wrong_status', $this->code( $this->post( "/records/{$id}/create-again", array( 'version' => 0 ) ) ) );
+		$this->post( '/records/check', array( 'ids' => array( $id ) ) );
+		$row = Ledger::get( $id );
+		$this->assertSame( 'DELETED', $row['xero_status'] );
+		$this->assertSame( 'perfacct_changed', $this->code( $this->post( "/records/{$id}/create-again", array( 'version' => 99 ) ) ) );
+		$this->assertSame( 200, $this->post( "/records/{$id}/create-again", array( 'version' => (int) $row['version'] ) )->get_status() );
+		$after = Ledger::get( $id );
+		$this->assertSame( 'waiting', $after['status'] );
+		$this->assertSame( 2, (int) $after['attempt'] );
+		$this->assertSame( 0, (int) $after['lookup_first'] );
+		$this->assertSame( 1, (int) $after['label_checked'] );
+		$this->assertNull( $after['xero_id'] );
+		$this->assertNull( $after['xero_status'] );
+	}
+
+	public function test_create_again_refuses_another_tenants_record(): void {
+		$this->connect_through( 'one' );
+		$id = $this->entry_record( 'created', 'DELETED', 'other-tenant' );
+		$this->assertSame( 'perfacct_read_only', $this->code( $this->post( "/records/{$id}/create-again", array( 'version' => 0 ) ) ) );
 	}
 
 	/**

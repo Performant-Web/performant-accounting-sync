@@ -112,6 +112,35 @@
 			} );
 	}
 
+	function check( button ) {
+		const ids = JSON.parse( button.getAttribute( 'data-perfacct-check-ids' ) );
+		button.setAttribute( 'aria-busy', 'true' );
+		window.wp
+			.apiFetch( { path: NAMESPACE + '/records/check', method: 'POST', data: { ids } } )
+			.then( ( response ) => {
+				button.removeAttribute( 'aria-busy' );
+				if ( response.notice ) {
+					showError( response.notice, button );
+					return;
+				}
+				response.records.forEach( ( record ) => {
+					const row = root.querySelector( '[data-perfacct-record="' + record.id + '"]' );
+					if ( row ) {
+						replaceRow( row, record );
+						if ( record.missing ) {
+							const cell = root.querySelector( '[data-perfacct-record="' + record.id + '"] td:nth-child(4)' );
+							cell.insertAdjacentHTML( 'beforeend', '<br><small data-perfacct-xero-status></small>' );
+							cell.lastElementChild.textContent = "Not in Xero's answer";
+						}
+					}
+				} );
+			} )
+			.catch( ( error ) => {
+				button.removeAttribute( 'aria-busy' );
+				showError( ( error && error.message ) || 'Something went wrong.', button );
+			} );
+	}
+
 	root.addEventListener( 'submit', ( event ) => {
 		const form = event.target.closest( 'form[data-perfacct-action]' );
 		if ( form ) {
@@ -125,7 +154,9 @@
 		if ( ! button ) {
 			return;
 		}
-		if ( button.hasAttribute( 'data-perfacct-action' ) ) {
+		if ( button.hasAttribute( 'data-perfacct-check-ids' ) ) {
+			check( button );
+		} else if ( button.hasAttribute( 'data-perfacct-action' ) ) {
 			run( button, {} );
 		} else if ( button.hasAttribute( 'data-perfacct-replace' ) ) {
 			const form = document.getElementById( button.getAttribute( 'data-perfacct-replace' ) );

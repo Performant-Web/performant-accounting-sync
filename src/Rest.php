@@ -16,6 +16,7 @@ use Performant\AccountingSync\Jobs\BackfillJob;
 use Performant\AccountingSync\Jobs\ScanJob;
 use Performant\AccountingSync\Jobs\SyncJob;
 use Performant\AccountingSync\Xero\Lists;
+use Performant\AccountingSync\Xero\Lookup;
 use Performant\AccountingSync\Xero\OAuth;
 use WP_Error;
 use WP_REST_Request;
@@ -113,7 +114,7 @@ final class Rest {
 		self::route( 'POST', '/confirm', array( self::class, 'confirm' ), array( 'order' => array( 'type' => 'integer' ) ) );
 		self::route( 'GET', '/status', array( self::class, 'status' ) );
 		self::route( 'GET', '/records', array( self::class, 'records' ), array_fill_keys( array( 'status', 'change', 'from', 'to', 'tenant', 'page' ), array( 'type' => array( 'string', 'integer' ) ) ) );
-		foreach ( array( 'retry', 'look-again', 'send-anyway', 'handled', 'resolve' ) as $action ) {
+		foreach ( array( 'retry', 'look-again', 'send-anyway', 'handled', 'resolve', 'create-again' ) as $action ) {
 			self::route(
 				'POST',
 				'/records/(?P<id>\\d+)/' . $action,
@@ -121,6 +122,7 @@ final class Rest {
 				array( 'version' => array( 'type' => array( 'string', 'integer' ) ) )
 			);
 		}
+		self::route( 'POST', '/records/check', array( self::class, 'check_records' ), array( 'ids' => array( 'type' => 'array' ) ) );
 		self::route( 'POST', '/check-before-sending', array( self::class, 'check_before_sending' ) );
 		self::route( 'POST', '/backfill', array( self::class, 'backfill' ) );
 	}
@@ -170,6 +172,50 @@ final class Rest {
 			'total' => $page['total'],
 			'page'  => $parsed['page'],
 		);
+	}
+
+	/**
+	 * POST /records/check: read Xero's status for the page's entries (F5 Check in Xero).
+	 *
+	 * @param WP_REST_Request $request The request.
+	 * @return array<string, mixed>|WP_Error
+	 */
+	public static function check_records( WP_REST_Request $request ) {
+		$ids = $request->get_param( 'ids' );
+		if ( ! is_array( $ids ) || ! $ids || array_filter( $ids, static fn( $i ) => ! is_int( $i ) && ! ( is_string( $i ) && ctype_digit( $i ) ) ) ) {
+			return self::error( 'perfacct_bad_ids', 'Send a list of record IDs.', 400 );
+		}
+		$ids = array_values( array_unique( array_map( 'intval', $ids ) ) );
+		if ( count( $ids ) > 50 ) {
+			return self::error( 'perfacct_too_many', 'Check at most 50 records at once.', 400 );
+		}
+		$client = OAuth::client();
+		$tenant = OAuth::tenant();
+		if ( ! $client || ! $tenant ) {
+			return self::error( 'perfacct_not_connected', 'Connect to Xero first.', 409 );
+		}
+		$rows    = array_values(
+			array_filter(
+				array_map( array( Ledger::class, 'get' ), $ids ),
+				static fn( $r ) => $r && $r['tenant_id'] === $tenant['id'] && ! empty( $r['xero_id'] ) && in_array( $r['status'], array( 'created', 'created_mismatch', 'found_existing' ), true )
+			)
+		);
+		$result  = $rows ? Lookup::statuses( $client, $rows ) : array(
+			'ok'      => true,
+			'missing' => array(),
+		);
+		$records = array();
+		foreach ( $ids as $id ) {
+			$row = Ledger::get( $id );
+			if ( $row ) {
+				$records[] = ReconciliationTab::row( $row ) + array(
+					'html'    => ReconciliationTab::row_html( $row ),
+					'missing' => in_array( $id, $result['missing'], true ),
+				);
+			}
+		}
+		$answer = array( 'records' => $records );
+		return $result['ok'] ? $answer : $answer + array( 'notice' => "Couldn't read from Xero; try again." );
 	}
 
 	/**

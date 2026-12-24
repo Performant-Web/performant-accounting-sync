@@ -12,10 +12,11 @@ import { setPluginStatus } from '../utils/main-flow';
 // tests/e2e/fixtures/security-probe.php lists our hooks and routes, and gives a user's own nonce for
 // an action (`nonce_for`).
 const NAMESPACE = '/performant-accounting/v1';
-const ROUTES = [ '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh', '/mapping', '/scan', '/settings', '/sync-on', '/sync-off', '/confirm', '/check-before-sending' ];
+const RECORD_ACTIONS = [ 'retry', 'look-again', 'send-anyway', 'handled', 'resolve', 'create-again' ];
+const ROUTES = [ '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh', '/mapping', '/scan', '/settings', '/sync-on', '/sync-off', '/confirm', '/check-before-sending', '/backfill', '/records/check', ...RECORD_ACTIONS.map( ( action ) => `/records/1/${ action }` ) ];
 // Read-only routes: refused the same way.
 const GET_ROUTES = [ '/status', '/preview', '/records' ];
-const REST: string[] = [ NAMESPACE, ...[ ...ROUTES, ...GET_ROUTES ].map( ( route ) => NAMESPACE + route ) ];
+const REST: string[] = [ NAMESPACE, ...[ ...ROUTES, ...GET_ROUTES ].map( ( route ) => NAMESPACE + route.replace( /^\/records\/1\/(.*)$/, '/records/(?P<id>\\d+)/$1' ) ) ];
 const AJAX: string[] = [];
 const ADMIN_POST: string[] = [];
 // What a caller would send: none of it may be stored.

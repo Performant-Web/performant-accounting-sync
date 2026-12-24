@@ -150,7 +150,7 @@ final class LookupTest extends WP_UnitTestCase {
 		XeroLab::seed_invoice( 'WC-1001 R [9f8e7d6c-r1234]', '13.56', 'AUTHORISED' );
 		$answer = Lookup::exact( $this->client(), $this->refund_record() );
 		$this->assertSame( 'match', $answer['kind'] );
-		$this->assertSame( 'a0000000-0000-4000-8000-000000000001', $answer['entry']['id'] );
+		$this->assertSame( 'c0000000-0000-4000-8000-000000000001', $answer['entry']['id'] );
 		$this->assertSame( 'CN-1', $answer['entry']['number'] );
 		$paths = array_unique( array_column( XeroLab::requests(), 'path' ) );
 		$this->assertContains( '/api.xro/2.0/CreditNotes', $paths );
@@ -163,5 +163,79 @@ final class LookupTest extends WP_UnitTestCase {
 		XeroLab::seed_invoice( 'WC-1001 R [9f8e7d6c-r99]', '13.56', 'AUTHORISED', true );
 		$this->assertSame( 'none', Lookup::exact( $this->client(), $this->refund_record() )['kind'] );
 		$this->assertSame( 'none', Lookup::by_label( $this->client(), $this->refund_record() )['kind'] );
+	}
+
+	/**
+	 * Insert a record that has an entry in the lab.
+	 *
+	 * @param int    $n     Document id (and the lab's n-th entry).
+	 * @param string $type  order|refund.
+	 * @param int    $entry The lab's entry number when not the same as $n.
+	 * @return array<string, mixed>
+	 */
+	private function with_entry( int $n, string $type = 'order', int $entry = 0 ): array {
+		global $wpdb;
+		$res = Ledger::insert(
+			array(
+				'tenant_id'  => XeroLab::TENANT_ONE,
+				'doc_type'   => $type,
+				'doc_id'     => $n,
+				'order_id'   => $n,
+				'doc_number' => (string) $n,
+				'doc_date'   => '2026-01-01 00:00:00',
+				'wc_total'   => '10.0000',
+				'currency'   => 'CAD',
+				'reference'  => 'WC-' . $n . ' [9f8e7d6c-o' . $n . ']',
+				'status'     => 'created',
+				'reason'     => null,
+			)
+		);
+		$id  = (int) $res['id'];
+		$wpdb->update( Lifecycle::records_table(), array( 'xero_id' => sprintf( ( 'refund' === $type ? 'c' : 'a' ) . '0000000-0000-4000-8000-%012d', $entry ? $entry : $n ) ), array( 'id' => $id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return (array) Ledger::get( $id );
+	}
+
+	private function gets(): array {
+		return array_values( array_filter( XeroLab::requests(), static fn( $r ) => 'GET' === $r['method'] && str_starts_with( $r['path'], '/api.xro/2.0/' ) ) );
+	}
+
+	public function test_fifty_invoices_are_read_in_one_call_and_each_status_stored(): void {
+		$records = array();
+		for ( $n = 1; $n <= 50; $n++ ) {
+			XeroLab::seed_invoice( 'WC-' . $n . ' [9f8e7d6c-o' . $n . ']', '10.00', 0 === $n % 2 ? 'PAID' : 'AUTHORISED' );
+			$records[] = $this->with_entry( $n );
+		}
+		$result = Lookup::statuses( $this->client(), $records );
+		$this->assertTrue( $result['ok'] );
+		$this->assertCount( 1, $this->gets() );
+		foreach ( $records as $n => $record ) {
+			$this->assertSame( 0 === ( $n + 1 ) % 2 ? 'PAID' : 'AUTHORISED', Ledger::get( (int) $record['id'] )['xero_status'] );
+			$this->assertSame( (int) $record['version'], (int) Ledger::get( (int) $record['id'] )['version'] );
+		}
+	}
+
+	public function test_credit_notes_are_read_one_call_each(): void {
+		XeroLab::seed_invoice( 'a', '10.00', 'AUTHORISED' );
+		XeroLab::seed_invoice( 'b', '10.00', 'DELETED' );
+		XeroLab::seed_invoice( 'c', '10.00', 'PAID', true );
+		XeroLab::seed_invoice( 'd', '10.00', 'VOIDED', true );
+		$records = array( $this->with_entry( 1 ), $this->with_entry( 2 ), $this->with_entry( 11, 'refund', 1 ), $this->with_entry( 12, 'refund', 2 ) );
+		$this->assertTrue( Lookup::statuses( $this->client(), $records )['ok'] );
+		$this->assertCount( 3, $this->gets() );
+		$this->assertSame( 'VOIDED', Ledger::get( (int) $records[3]['id'] )['xero_status'] );
+		$this->assertSame( 'DELETED', Ledger::get( (int) $records[1]['id'] )['xero_status'] );
+	}
+
+	public function test_a_time_out_changes_nothing_and_a_missing_id_is_not_written(): void {
+		XeroLab::seed_invoice( 'a', '10.00', 'AUTHORISED' );
+		$one = $this->with_entry( 1 );
+		$two = $this->with_entry( 2 );
+		XeroLab::queue( 'invoice_list', array( 'timeout' ) );
+		$this->assertFalse( Lookup::statuses( $this->client(), array( $one, $two ) )['ok'] );
+		$this->assertNull( Ledger::get( (int) $one['id'] )['xero_status'] );
+		$result = Lookup::statuses( $this->client(), array( $one, $two ) );
+		$this->assertSame( array( (int) $two['id'] ), $result['missing'] );
+		$this->assertSame( 'AUTHORISED', Ledger::get( (int) $one['id'] )['xero_status'] );
+		$this->assertNull( Ledger::get( (int) $two['id'] )['xero_status'] );
 	}
 }
