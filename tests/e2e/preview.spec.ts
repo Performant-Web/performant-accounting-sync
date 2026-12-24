@@ -99,6 +99,8 @@ test.describe( 'Mapping and preview tab', () => {
 
 		await page.getByRole( 'button', { name: 'Switch syncing on' } ).click();
 		await expect( page.getByRole( 'button', { name: 'Switch syncing off' } ) ).toBeVisible();
+		// Switching on reloads the tab: wait for its buttons to work before the next click.
+		await expect( page.locator( '[data-perfacct-ready]' ) ).toBeAttached();
 		await page.getByRole( 'button', { name: 'Looks right, confirm' } ).click();
 		await expect( page.getByText( 'Confirmed. Sending is allowed while syncing is on.' ) ).toBeVisible();
 		await page.reload();
