@@ -34,6 +34,27 @@ final class Runner {
 	}
 
 	/**
+	 * Delete every action in our group, with its log and the group's own row (uninstall, SPEC §14).
+	 *
+	 * Unscheduling only cancels: Action Scheduler keeps the rows, and its groups table keeps the
+	 * slug, so the leftover scan finds `perfacct` there. Three statements, however many actions.
+	 */
+	public static function delete_all(): void {
+		global $wpdb;
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Action Scheduler has no call that deletes a group; the table names are its own.
+		$groups = $wpdb->prefix . 'actionscheduler_groups';
+		if ( $groups !== $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $groups ) ) ) ) {
+			return;
+		}
+		$actions = $wpdb->prefix . 'actionscheduler_actions';
+		$logs    = $wpdb->prefix . 'actionscheduler_logs';
+		$wpdb->query( $wpdb->prepare( "DELETE l FROM `{$logs}` l INNER JOIN `{$actions}` a ON a.action_id = l.action_id INNER JOIN `{$groups}` g ON g.group_id = a.group_id WHERE g.slug = %s", self::GROUP ) );
+		$wpdb->query( $wpdb->prepare( "DELETE a FROM `{$actions}` a INNER JOIN `{$groups}` g ON g.group_id = a.group_id WHERE g.slug = %s", self::GROUP ) );
+		$wpdb->query( $wpdb->prepare( "DELETE FROM `{$groups}` WHERE slug = %s", self::GROUP ) );
+		// phpcs:enable
+	}
+
+	/**
 	 * Is an action for the hook waiting to run?
 	 *
 	 * Not as_has_scheduled_action(): that also counts an action that is running now, so a batch
