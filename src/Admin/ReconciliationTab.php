@@ -127,6 +127,18 @@ final class ReconciliationTab {
 	}
 
 	/**
+	 * One row's HTML, for the page to put in place of the row an action changed.
+	 *
+	 * @param array<string, mixed> $row Ledger row.
+	 */
+	public static function row_html( array $row ): string {
+		$tenant = OAuth::tenant();
+		ob_start();
+		self::table_row( $row, null !== $tenant && $tenant['id'] === $row['tenant_id'] );
+		return (string) ob_get_clean();
+	}
+
+	/**
 	 * The tab.
 	 */
 	public static function render(): void {
@@ -249,7 +261,7 @@ final class ReconciliationTab {
 	 * @param array<string, mixed> $row     Ledger row.
 	 * @param bool                 $current Whether it is the current organisation's.
 	 */
-	private static function table_row( array $row, bool $current ): void {
+	public static function table_row( array $row, bool $current ): void {
 		$r    = self::row( $row );
 		$view = RecordView::record_view( $row );
 		$name = ( 'refund' === $r['doc_type'] ? __( 'Refund', 'performant-accounting-sync-for-woocommerce' ) . ' ' : '#' ) . $r['document'];

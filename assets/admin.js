@@ -1,7 +1,7 @@
 /**
  * Accounting Sync screen (SPEC §9 Admin UI). Plain JavaScript, no build step. Buttons and forms carry
  * data-perfacct-action="<METHOD> <route>"; wp.apiFetch adds the REST nonce. A route's error message shows
- * in the tab's error notice; success reloads the tab.
+ * in the tab's error notice; success reloads the tab, except a row action, which replaces its row from the answer.
  */
 ( function () {
 	'use strict';
@@ -45,6 +45,22 @@
 		return data;
 	}
 
+	// After a row action: the row comes back from the route's answer, and the header line with it. No reload.
+	function replaceRow( row, response ) {
+		const holder = document.createElement( 'tbody' );
+		holder.innerHTML = response.html;
+		const fresh = holder.firstElementChild;
+		if ( fresh ) {
+			row.replaceWith( fresh );
+		}
+		const header = root.querySelector( '[data-perfacct-line]' );
+		if ( header && response.header ) {
+			header.textContent = response.header.text;
+			header.setAttribute( 'data-perfacct-line', response.header.line );
+			header.className = 'perfacct-header perfacct-' + response.header.colour;
+		}
+	}
+
 	function run( element, data ) {
 		const [ method, route ] = element.getAttribute( 'data-perfacct-action' ).split( ' ' );
 		const confirmText = element.getAttribute( 'data-perfacct-confirm' );
@@ -66,6 +82,10 @@
 				if ( response && response.notice ) {
 					element.removeAttribute( 'aria-busy' );
 					showError( response.notice, element );
+					return;
+				}
+				if ( response && response.html && element.closest( '[data-perfacct-record]' ) ) {
+					replaceRow( element.closest( '[data-perfacct-record]' ), response );
 					return;
 				}
 				const result = element.getAttribute( 'data-perfacct-result' );
