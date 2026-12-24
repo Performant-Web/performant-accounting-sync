@@ -39,6 +39,8 @@ final class Watcher {
 		// Posts storage: trashing from the classic order list calls wp_trash_post without woocommerce_trash_order.
 		add_action( 'wp_trash_post', array( self::class, 'on_trashed_post' ) );
 		add_action( 'woocommerce_untrash_order', array( self::class, 'on_untrash' ) );
+		add_action( 'woocommerce_refund_created', array( self::class, 'on_refund_created' ) );
+		add_action( 'woocommerce_refund_deleted', array( self::class, 'on_refund_deleted' ), 10, 2 );
 		add_action( 'untrashed_post', array( self::class, 'on_untrashed_post' ) );
 	}
 
@@ -158,6 +160,75 @@ final class Watcher {
 	}
 
 	/**
+	 * A refund was made: record the order first when F4 says so, then the refund.
+	 *
+	 * @param int $refund_id Refund id.
+	 */
+	public static function on_refund_created( $refund_id ): void {
+		$refund_id = (int) $refund_id;
+		$tenant    = self::active_tenant();
+		$refund    = null === $tenant ? null : wc_get_order( $refund_id );
+		if ( null === $tenant || ! $refund instanceof \WC_Order_Refund ) {
+			return;
+		}
+		$order = wc_get_order( $refund->get_parent_id() );
+		if ( $order instanceof \WC_Order && ! Ledger::find( $tenant, 'order', $order->get_id() ) && self::recordable( $order ) ) {
+			self::insert( $tenant, $order );
+		}
+		if ( Ledger::find( $tenant, 'refund', $refund_id ) ) {
+			return;
+		}
+		$answer = Eligibility::refund( $refund_id, $tenant );
+		$result = Ledger::insert(
+			array(
+				'tenant_id'  => $tenant,
+				'doc_type'   => 'refund',
+				'doc_id'     => $refund_id,
+				'order_id'   => $refund->get_parent_id(),
+				'doc_number' => $answer['doc_number'],
+				'doc_date'   => $answer['doc_date'] ?? Clock::mysql(),
+				'wc_total'   => $answer['wc_total'],
+				'currency'   => $answer['currency'],
+				'reference'  => Ledger::reference( $refund ),
+				'status'     => $answer['status'],
+				'reason'     => $answer['reason'],
+			)
+		);
+		if ( is_array( $result ) && $result['inserted'] && 'waiting' === $answer['status'] ) {
+			Runner::schedule( Runner::SYNC_HOOK, 60 );
+		}
+	}
+
+	/**
+	 * A refund was deleted: wc_change on what is in Xero; re-evaluate one that waits for its order.
+	 *
+	 * @param int $refund_id Refund id.
+	 * @param int $order_id  Order id.
+	 */
+	public static function on_refund_deleted( $refund_id, $order_id ): void {
+		foreach ( Ledger::for_order( (int) $order_id ) as $row ) {
+			if ( 'refund' !== $row['doc_type'] || (int) $row['doc_id'] !== (int) $refund_id ) {
+				continue;
+			}
+			if ( in_array( $row['status'], self::IN_XERO, true ) ) {
+				self::apply( $row, fn( array $r ) => self::change_columns( $r, 'trashed' ) );
+			} elseif ( 'waiting_order' === $row['status'] ) {
+				self::reevaluate( $row );
+			}
+		}
+	}
+
+	/**
+	 * Whether an order with no record gets one now: in the trigger status or completed, and not before the start date.
+	 *
+	 * @param \WC_Order $order Order.
+	 */
+	private static function recordable( \WC_Order $order ): bool {
+		$start = (string) Settings::get()['start_date'];
+		return in_array( $order->get_status(), array( self::trigger(), 'completed' ), true ) && ! Eligibility::before_start( $order, $start );
+	}
+
+	/**
 	 * Record the order, or re-evaluate its skipped record.
 	 *
 	 * @param int  $order_id Order id.
@@ -210,7 +281,7 @@ final class Watcher {
 	}
 
 	/**
-	 * Re-evaluate a current-tenant order record, while recording is active.
+	 * Re-evaluate a current-tenant record, while recording is active.
 	 *
 	 * @param array<string, mixed> $row The record.
 	 */
@@ -219,7 +290,7 @@ final class Watcher {
 		if ( null === $tenant || $row['tenant_id'] !== $tenant ) {
 			return;
 		}
-		$answer = Eligibility::order( (int) $row['doc_id'] );
+		$answer = 'refund' === $row['doc_type'] ? Eligibility::refund( (int) $row['doc_id'], $tenant ) : Eligibility::order( (int) $row['doc_id'] );
 		$won    = Ledger::write(
 			(int) $row['id'],
 			(int) $row['version'],

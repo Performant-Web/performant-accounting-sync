@@ -11,6 +11,7 @@ use InvalidArgumentException;
 use Performant\AccountingSync\Builder\Money;
 use Performant\AccountingSync\Core\Clock;
 use Performant\AccountingSync\Core\Events;
+use Performant\AccountingSync\Jobs\Runner;
 use WC_Abstract_Order;
 use WP_Error;
 
@@ -48,7 +49,13 @@ final class Ledger {
 		'wc_total'        => false,
 		'doc_number'      => false,
 		'currency'        => false,
+		'doc_date'        => false,
 	);
+
+	/**
+	 * The refund records the order hook looks at: waiting, or waiting on or cut off by the order (SQL, alias r).
+	 */
+	private const HOOK_REFUNDS = "r.doc_type = 'refund' AND ( r.status IN ( 'waiting', 'waiting_order' ) OR ( r.status = 'skipped' AND r.reason = 'order_skipped' ) OR ( r.status = 'needs_manual' AND r.reason = 'order_handled' ) )";
 
 	/**
 	 * The Xero reference for an order or a refund (SPEC §8 Words). Never changes once stored.
@@ -115,6 +122,9 @@ final class Ledger {
 		$wpdb->suppress_errors( $old );
 		if ( $ok ) {
 			$id = (int) $wpdb->insert_id;
+			if ( 'order' === ( $row['doc_type'] ?? '' ) ) {
+				self::order_hook( (string) ( $row['tenant_id'] ?? '' ), (int) ( $row['order_id'] ?? 0 ) );
+			}
 			return self::result( $id, true, (array) self::get( $id ) );
 		}
 		$existing = self::find( (string) ( $row['tenant_id'] ?? '' ), (string) ( $row['doc_type'] ?? '' ), (int) ( $row['doc_id'] ?? 0 ) );
@@ -188,6 +198,116 @@ final class Ledger {
 	 * @throws InvalidArgumentException For a column that may not change.
 	 */
 	public static function write( int $id, int $version, array $changes ): bool {
+		$won = self::write_row( $id, $version, $changes );
+		if ( $won && array_key_exists( 'status', $changes ) ) {
+			self::reevaluate_refunds( self::hook_rows( 'o.id = %d', array( $id ), 'JOIN `' . Lifecycle::records_table() . '` o ON o.tenant_id = r.tenant_id AND o.order_id = r.order_id AND o.doc_type = \'order\'' ) );
+		}
+		return $won;
+	}
+
+	/**
+	 * The order hook (F4 Record lifecycle): re-evaluate the order's refund records that wait on it or were cut off by it.
+	 *
+	 * @param string $tenant_id Xero tenant id.
+	 * @param int    $order_id  Order id.
+	 */
+	public static function order_hook( string $tenant_id, int $order_id ): void {
+		self::reevaluate_refunds( self::hook_rows( 'r.tenant_id = %s AND r.order_id = %d', array( $tenant_id, $order_id ), '' ) );
+	}
+
+	/**
+	 * The refund records the hook handles.
+	 *
+	 * @param string            $where  Extra condition with placeholders.
+	 * @param array<int, mixed> $args   Its values.
+	 * @param string            $join   Optional JOIN clause.
+	 * @return array<int, array<string, mixed>>
+	 */
+	private static function hook_rows( string $where, array $args, string $join ): array {
+		global $wpdb;
+		$old  = $wpdb->suppress_errors( true );
+		$sql  = 'SELECT r.* FROM `' . Lifecycle::records_table() . '` r ' . $join . ' WHERE ' . $where . ' AND ' . self::HOOK_REFUNDS . ' LIMIT 200';
+		$rows = $wpdb->get_results( $wpdb->prepare( $sql, $args ), ARRAY_A );
+		$wpdb->suppress_errors( $old );
+		return is_array( $rows ) ? $rows : array();
+	}
+
+	/**
+	 * Evaluate each refund again and store the answer; one re-read if the compare-and-set was lost.
+	 *
+	 * @param array<int, array<string, mixed>> $rows Refund records.
+	 */
+	private static function reevaluate_refunds( array $rows ): void {
+		$schedule = false;
+		foreach ( $rows as $row ) {
+			for ( $try = 0; $try < 2 && $row; $try++ ) {
+				$answer  = Eligibility::refund( (int) $row['doc_id'], (string) $row['tenant_id'] );
+				$changes = self::answer_changes( $row, $answer );
+				if ( ! $changes ) {
+					break;
+				}
+				if ( self::write_row( (int) $row['id'], (int) $row['version'], $changes ) ) {
+					$schedule = $schedule || 'waiting' === $answer['status'];
+					break;
+				}
+				$row = self::get( (int) $row['id'] );
+				$row = $row && self::hook_handles( $row ) ? $row : null;
+			}
+		}
+		if ( $schedule ) {
+			Runner::schedule( Runner::SYNC_HOOK, 60 );
+		}
+	}
+
+	/**
+	 * Whether the hook handles a record in its current state.
+	 *
+	 * @param array<string, mixed> $row Record.
+	 */
+	private static function hook_handles( array $row ): bool {
+		return in_array( $row['status'], array( 'waiting', 'waiting_order' ), true )
+			|| ( 'skipped' === $row['status'] && 'order_skipped' === $row['reason'] )
+			|| ( 'needs_manual' === $row['status'] && 'order_handled' === $row['reason'] );
+	}
+
+	/**
+	 * The columns an answer changes on a record; empty when nothing differs.
+	 *
+	 * @param array<string, mixed> $row    Record.
+	 * @param array<string, mixed> $answer Eligibility's answer.
+	 * @return array<string, mixed>
+	 */
+	private static function answer_changes( array $row, array $answer ): array {
+		$new = array(
+			'status'     => $answer['status'],
+			'reason'     => $answer['reason'],
+			'wc_total'   => $answer['wc_total'],
+			'doc_number' => $answer['doc_number'],
+			'currency'   => $answer['currency'],
+		);
+		if ( null !== $answer['doc_date'] ) {
+			$new['doc_date'] = $answer['doc_date'];
+		}
+		$changes = array();
+		foreach ( $new as $column => $value ) {
+			$same = 'wc_total' === $column ? (float) $row[ $column ] === (float) $value : $row[ $column ] === $value;
+			if ( ! $same ) {
+				$changes[ $column ] = $value;
+			}
+		}
+		return $changes;
+	}
+
+	/**
+	 * The compare-and-set update itself, without the order hook.
+	 *
+	 * @param int                  $id      Row id.
+	 * @param int                  $version The version read.
+	 * @param array<string, mixed> $changes Column => value.
+	 * @return bool True when this call won.
+	 * @throws InvalidArgumentException For a column that may not change.
+	 */
+	private static function write_row( int $id, int $version, array $changes ): bool {
 		global $wpdb;
 		$sets = array();
 		foreach ( $changes as $column => $value ) {

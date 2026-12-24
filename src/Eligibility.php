@@ -126,7 +126,7 @@ final class Eligibility {
 	 * @param \WC_Abstract_Order $order      Order or refund.
 	 * @param string             $start_date Y-m-d, or ''.
 	 */
-	private static function before_start( \WC_Abstract_Order $order, string $start_date ): bool {
+	public static function before_start( \WC_Abstract_Order $order, string $start_date ): bool {
 		$created = $order->get_date_created();
 		if ( '' === $start_date || ! $created ) {
 			return false;

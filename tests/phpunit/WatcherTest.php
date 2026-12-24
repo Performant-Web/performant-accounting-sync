@@ -455,4 +455,167 @@ class WatcherTest extends BuilderCase {
 		$order->save();
 		$this->assertSame( 0, $this->counted() );
 	}
+
+	/**
+	 * A refund of the mug line (36.00 and 4.68 tax), made through wc_create_refund().
+	 *
+	 * @param \WC_Order $order Order.
+	 */
+	private function refund( \WC_Order $order ): \WC_Order_Refund {
+		$lines = array();
+		foreach ( $order->get_items() as $item_id => $item ) {
+			$lines[ $item_id ] = array(
+				'qty'          => 3,
+				'refund_total' => '36.00',
+				'refund_tax'   => array( 4 => '4.68' ),
+			);
+			break;
+		}
+		$refund = wc_create_refund(
+			array(
+				'order_id'   => $order->get_id(),
+				'amount'     => '40.68',
+				'line_items' => $lines,
+			)
+		);
+		$this->assertInstanceOf( \WC_Order_Refund::class, $refund );
+		return $refund;
+	}
+
+	private function refund_row( int $refund_id, string $tenant = 't1' ): ?array {
+		return Ledger::find( $tenant, 'refund', $refund_id );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_refund_waits_for_its_order_then_follows_it( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$order  = $this->make( 'processing' );
+		$refund = $this->refund( $order );
+		$this->assertNull( $this->row( $order->get_id() ) );
+		$this->assertSame( 'waiting_order', $this->refund_row( $refund->get_id() )['status'] );
+		$order->set_status( 'completed' );
+		$order->save();
+		$this->assertSame( 'waiting', $this->row( $order->get_id() )['status'] );
+		$this->assertSame( 'waiting_order', $this->refund_row( $refund->get_id() )['status'] );
+		$row = $this->row( $order->get_id() );
+		as_unschedule_all_actions( Runner::SYNC_HOOK, null, Runner::GROUP );
+		Ledger::write( (int) $row['id'], (int) $row['version'], array( 'status' => 'created' ) );
+		$this->assertSame( 'waiting', $this->refund_row( $refund->get_id() )['status'] );
+		$this->assertSame( 1, $this->pending() );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_refund_of_a_skipped_order_is_skipped_and_handled_order_needs_manual( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$order = $this->make( 'completed' );
+		$id    = $this->created_row( $order->get_id() );
+		$skip  = array(
+			'status' => 'skipped',
+			'reason' => 'before_start',
+		);
+		Ledger::write( $id, (int) Ledger::get( $id )['version'], $skip );
+		$refund = $this->refund( $order );
+		$this->assertSame( array( 'skipped', 'order_skipped' ), array( $this->refund_row( $refund->get_id() )['status'], $this->refund_row( $refund->get_id() )['reason'] ) );
+		Ledger::write( $id, (int) Ledger::get( $id )['version'], array( 'status' => 'handled' ) );
+		$again = $this->refund_row( $refund->get_id() );
+		$this->assertSame( array( 'needs_manual', 'order_handled' ), array( $again['status'], $again['reason'] ) );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_order_completed_while_off_is_recorded_before_its_refund( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		Settings::set_sync_on( false );
+		$order = $this->make( 'processing' );
+		$order->set_status( 'completed' );
+		$order->save();
+		Settings::set_sync_on( true );
+		$refund = $this->refund( $order );
+		$this->assertLessThan( (int) $this->refund_row( $refund->get_id() )['id'], (int) $this->row( $order->get_id() )['id'] );
+		$this->assertSame( 'waiting_order', $this->refund_row( $refund->get_id() )['status'] );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_refund_deleted_and_created_twice_and_not_recording( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$order  = $this->make( 'processing' );
+		$refund = $this->refund( $order );
+		Watcher::on_refund_created( $refund->get_id() );
+		$this->assertCount( 1, array_filter( Ledger::for_order( $order->get_id() ), fn( $r ) => 'refund' === $r['doc_type'] ) );
+		$refund_id = $refund->get_id();
+		$refund->delete( true );
+		Watcher::on_refund_deleted( $refund_id, $order->get_id() );
+		$gone = $this->refund_row( $refund_id );
+		$this->assertSame( array( 'skipped', 'deleted' ), array( $gone['status'], $gone['reason'] ) );
+
+		Settings::set_sync_on( false );
+		$second = $this->refund( $order );
+		$this->assertNull( $this->refund_row( $second->get_id() ) );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_deleted_refund_in_xero_gets_trashed_and_hook_leaves_others( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$order  = $this->make( 'completed' );
+		$refund = $this->refund( $order );
+		$rid    = (int) $this->refund_row( $refund->get_id() )['id'];
+		Ledger::write( $rid, 0, array( 'status' => 'sending' ) );
+		$order_row = $this->row( $order->get_id() );
+		Ledger::write( (int) $order_row['id'], (int) $order_row['version'], array( 'status' => 'created' ) );
+		$this->assertSame( 'sending', Ledger::get( $rid )['status'] );
+		$done = array(
+			'status'      => 'created',
+			'resolved_at' => '2026-01-02 00:00:00',
+		);
+		Ledger::write( $rid, 1, $done );
+		Settings::set_sync_on( false );
+		$refund_id = $refund->get_id();
+		$refund->delete( true );
+		Watcher::on_refund_deleted( $refund_id, $order->get_id() );
+		$row = Ledger::get( $rid );
+		$this->assertSame( 'trashed', $row['wc_change'] );
+		$this->assertNull( $row['resolved_at'] );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_refund_creation_budget( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$order = $this->make( 'completed' );
+		$this->created_row( $order->get_id() );
+		$http = $this->outbound();
+		$this->count_ours();
+		$refund = $this->refund( $order );
+		$this->assertLessThanOrEqual( 8, $this->counted() );
+		$this->assertSame( 0, $http() );
+		$this->assertNotNull( $this->refund_row( $refund->get_id() ) );
+	}
 }
