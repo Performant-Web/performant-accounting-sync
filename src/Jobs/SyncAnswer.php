@@ -58,7 +58,7 @@ final class SyncAnswer {
 	}
 
 	/**
-	 * An ok answer: the invoice becomes the record's entry.
+	 * An ok answer: the invoice or credit note becomes the record's entry.
 	 *
 	 * @param array<string, mixed> $result     The client's result.
 	 * @param array<string, mixed> $row        The record.
@@ -66,12 +66,13 @@ final class SyncAnswer {
 	 * @param string               $contact_id Xero contact id.
 	 */
 	private static function store_created( array $result, array $row, int $version, string $contact_id ): void {
-		$invoice = (array) ( $result['data']['Invoices'][0] ?? array() );
-		$entry   = array(
-			'id'         => (string) ( $invoice['InvoiceID'] ?? '' ),
-			'number'     => (string) ( $invoice['InvoiceNumber'] ?? '' ),
-			'total'      => (string) ( $invoice['Total'] ?? '0' ),
-			'status'     => (string) ( $invoice['Status'] ?? '' ),
+		$refund = 'refund' === $row['doc_type'];
+		$sent   = (array) ( $result['data'][ $refund ? 'CreditNotes' : 'Invoices' ][0] ?? array() );
+		$entry  = array(
+			'id'         => (string) ( $sent[ $refund ? 'CreditNoteID' : 'InvoiceID' ] ?? '' ),
+			'number'     => (string) ( $sent[ $refund ? 'CreditNoteNumber' : 'InvoiceNumber' ] ?? '' ),
+			'total'      => (string) ( $sent['Total'] ?? '0' ),
+			'status'     => (string) ( $sent['Status'] ?? '' ),
 			'contact_id' => $contact_id,
 		);
 		self::store_entry( $row, $version, $entry, 'created' );
@@ -87,9 +88,11 @@ final class SyncAnswer {
 	 * @param string               $ok      Status when the totals agree.
 	 */
 	public static function store_entry( array $row, int $version, array $entry, string $ok ): void {
-		$order  = wc_get_order( (int) $row['order_id'] );
+		$refund = 'refund' === $row['doc_type'];
+		$order  = wc_get_order( (int) $row['doc_id'] );
 		$total  = Money::format( Money::parse( $entry['total'] ), 4 );
-		$expect = $order instanceof \WC_Order ? Money::divide( Money::parse( $order->get_total() ), 100, 1 ) * 100 : 0;
+		$amount = $refund ? ( $order instanceof \WC_Order_Refund ? $order->get_amount() : '0' ) : ( $order instanceof \WC_Order ? $order->get_total() : '0' );
+		$expect = $order ? Money::divide( Money::parse( $amount ), 100, 1 ) * 100 : 0;
 		$same   = Money::parse( $total ) === $expect;
 		$won    = Ledger::write(
 			(int) $row['id'],
@@ -101,7 +104,7 @@ final class SyncAnswer {
 				'xero_total'      => $total,
 				'xero_status'     => (string) $entry['status'],
 				'xero_contact_id' => (string) $entry['contact_id'],
-				'wc_change'       => Ledger::change_for( $order instanceof \WC_Order ? $order : false, $total ),
+				'wc_change'       => $refund ? Ledger::refund_change_for( $order instanceof \WC_Order_Refund ? $order : false, $total ) : Ledger::change_for( $order instanceof \WC_Order ? $order : false, $total ),
 			)
 		);
 		if ( $won && 'created' === $ok ) {
@@ -249,7 +252,7 @@ final class SyncAnswer {
 	/**
 	 * The columns an eligibility answer changes.
 	 *
-	 * @param array<string, mixed> $answer Eligibility::order().
+	 * @param array<string, mixed> $answer Eligibility::order() or Eligibility::refund().
 	 * @return array<string, mixed>
 	 */
 	public static function eligibility_changes( array $answer ): array {

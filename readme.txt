@@ -46,6 +46,7 @@ Press Check before sending on the Settings tab.
 * In development. The Mapping and preview tab's preview: the exact draft invoice for one order (no call to Xero), the fields that would leave the site, Switch syncing on and off, and Looks right, confirm; REST `GET /preview`, `POST /sync-on`, `POST /sync-off` and `POST /confirm`; a status line while syncing is on and nothing is confirmed.
 * In development. Sending: waiting orders go to Xero as draft invoices, one at a time, with the sending state, pacing and pauses.
 * In development. Sending: a record whose shared contact is already known is sent without waiting, so a batch sends up to 20 invoices.
+* In development. Refunds: a waiting refund is sent as a draft credit note with its order's contact once its order is in Xero, with the same recovery and lookup first.
 * In development. Recovery: an order left in the sending state is looked up in Xero by its reference before it is ever sent again, and orders from before the installation are looked up by reference and label first.
 * In development. WooCommerce → Accounting Sync: the Connection tab (the steps to create your Xero app, the redirect URI with Copy, the client id and secret, Connect to Xero, choosing the organisation, Refresh from Xero and Disconnect) and the status header's connection lines; REST `GET /status`.
 * In development. REST routes for connecting: save the client id and secret, connect, choose the organisation, disconnect and refresh the lists from Xero, for users who can manage WooCommerce only (filter `perfacct_capability`).

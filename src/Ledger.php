@@ -333,7 +333,7 @@ final class Ledger {
 	}
 
 	/**
-	 * A tenant's waiting orders, oldest first.
+	 * A tenant's waiting orders and refunds, oldest first.
 	 *
 	 * @param string $tenant_id Xero tenant id.
 	 * @param int    $limit     At most this many rows.
@@ -342,7 +342,7 @@ final class Ledger {
 	public static function waiting( string $tenant_id, int $limit ): array {
 		global $wpdb;
 		$old  = $wpdb->suppress_errors( true );
-		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM `' . Lifecycle::records_table() . "` WHERE tenant_id = %s AND status = 'waiting' AND doc_type = 'order' ORDER BY doc_date ASC, id ASC LIMIT %d", $tenant_id, $limit ), ARRAY_A );
+		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM `' . Lifecycle::records_table() . "` WHERE tenant_id = %s AND status = 'waiting' ORDER BY doc_date ASC, id ASC LIMIT %d", $tenant_id, $limit ), ARRAY_A );
 		$wpdb->suppress_errors( $old );
 		return is_array( $rows ) ? $rows : array();
 	}
@@ -561,6 +561,22 @@ final class Ledger {
 		}
 		$was = Money::parse( $xero_total );
 		$now = Money::divide( Money::parse( $order->get_total() ), 100, 1 ) * 100;
+		return $was === $now ? 'none' : 'total';
+	}
+
+	/**
+	 * What changed in WooCommerce since a refund's credit note was made: the refund is gone, or its total differs.
+	 *
+	 * @param \WC_Order_Refund|false $refund     The refund now, or false when it is gone.
+	 * @param string                 $xero_total Xero's total for the credit note.
+	 * @return string trashed|total|none
+	 */
+	public static function refund_change_for( $refund, string $xero_total ): string {
+		if ( ! $refund instanceof \WC_Order_Refund ) {
+			return 'trashed';
+		}
+		$was = Money::parse( $xero_total );
+		$now = Money::divide( Money::parse( $refund->get_amount() ), 100, 1 ) * 100;
 		return $was === $now ? 'none' : 'total';
 	}
 

@@ -129,4 +129,39 @@ final class LookupTest extends WP_UnitTestCase {
 		XeroLab::seed_invoice( self::THIS, '51.98', 'AUTHORISED' );
 		$this->assertSame( 'match', Lookup::exact( $this->client(), $this->record() )['kind'] );
 	}
+
+	/**
+	 * The ledger row of refund 1234 of order 1001.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private function refund_record(): array {
+		return array(
+			'id'        => 2,
+			'tenant_id' => XeroLab::TENANT_ONE,
+			'doc_type'  => 'refund',
+			'doc_id'    => 1234,
+			'reference' => 'WC-1001 R [9f8e7d6c-r1234]',
+		);
+	}
+
+	public function test_a_refund_reads_credit_notes_and_trusts_its_own_suffix(): void {
+		XeroLab::seed_invoice( 'WC-1001 R [9f8e7d6c-r1234]', '13.56', 'AUTHORISED', true );
+		XeroLab::seed_invoice( 'WC-1001 R [9f8e7d6c-r1234]', '13.56', 'AUTHORISED' );
+		$answer = Lookup::exact( $this->client(), $this->refund_record() );
+		$this->assertSame( 'match', $answer['kind'] );
+		$this->assertSame( 'a0000000-0000-4000-8000-000000000001', $answer['entry']['id'] );
+		$this->assertSame( 'CN-1', $answer['entry']['number'] );
+		$paths = array_unique( array_column( XeroLab::requests(), 'path' ) );
+		$this->assertContains( '/api.xro/2.0/CreditNotes', $paths );
+		$this->assertNotContains( '/api.xro/2.0/Invoices', $paths );
+	}
+
+	public function test_deleted_and_voided_credit_notes_are_dropped_and_another_refund_is_ignored(): void {
+		XeroLab::seed_invoice( 'WC-1001 R [9f8e7d6c-r1234]', '13.56', 'DELETED', true );
+		XeroLab::seed_invoice( 'WC-1001 R [9f8e7d6c-r1234]', '13.56', 'VOIDED', true );
+		XeroLab::seed_invoice( 'WC-1001 R [9f8e7d6c-r99]', '13.56', 'AUTHORISED', true );
+		$this->assertSame( 'none', Lookup::exact( $this->client(), $this->refund_record() )['kind'] );
+		$this->assertSame( 'none', Lookup::by_label( $this->client(), $this->refund_record() )['kind'] );
+	}
 }

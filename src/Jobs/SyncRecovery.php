@@ -10,7 +10,6 @@ namespace Performant\AccountingSync\Jobs;
 use Performant\AccountingSync\Builder\Money;
 use Performant\AccountingSync\Contacts;
 use Performant\AccountingSync\Core\Clock;
-use Performant\AccountingSync\Eligibility;
 use Performant\AccountingSync\Ledger;
 use Performant\AccountingSync\Settings;
 use Performant\AccountingSync\Xero\Client;
@@ -95,9 +94,9 @@ final class SyncRecovery {
 	private static function send_again( Client $client, string $tenant, array $row, int &$calls, int &$last ): ?string {
 		$id      = (int) $row['id'];
 		$version = (int) $row['version'];
-		$order   = wc_get_order( (int) $row['order_id'] );
-		$answer  = Eligibility::order( (int) $row['order_id'] );
-		if ( 'waiting' !== $answer['status'] || ! $order instanceof \WC_Order ) {
+		$order   = SyncJob::document( $row );
+		$answer  = SyncJob::eligibility( $row, $tenant );
+		if ( 'waiting' !== $answer['status'] || ! $order ) {
 			Ledger::write( $id, $version, SyncAnswer::eligibility_changes( $answer ) );
 			return null;
 		}
@@ -112,12 +111,12 @@ final class SyncRecovery {
 	 *
 	 * @param Client               $client Client.
 	 * @param array<string, mixed> $row    The waiting record.
-	 * @param \WC_Order            $order  The order.
+	 * @param \WC_Abstract_Order   $order  The order or refund.
 	 * @param int                  $calls  Calls made so far (updated).
 	 * @param int                  $last   Time of the last call (updated).
 	 * @return array{go:bool,stop:?string,row:array<string,mixed>}
 	 */
-	public static function lookup_first( Client $client, array $row, \WC_Order $order, int &$calls, int &$last ): array {
+	public static function lookup_first( Client $client, array $row, \WC_Abstract_Order $order, int &$calls, int &$last ): array {
 		$go = array(
 			'go'   => true,
 			'stop' => null,
@@ -167,9 +166,9 @@ final class SyncRecovery {
 	 * Does the record have to be looked up before its first send?
 	 *
 	 * @param array<string, mixed> $row   The record.
-	 * @param \WC_Order            $order The order.
+	 * @param \WC_Abstract_Order   $order The order or refund.
 	 */
-	private static function needs_lookup( array $row, \WC_Order $order ): bool {
+	private static function needs_lookup( array $row, \WC_Abstract_Order $order ): bool {
 		if ( 1 === (int) $row['lookup_first'] ) {
 			return true;
 		}
