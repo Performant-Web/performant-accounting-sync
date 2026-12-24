@@ -24,12 +24,13 @@ final class Runner {
 	 *
 	 * @param string $hook  Action hook.
 	 * @param int    $delay Seconds from now.
+	 * @return int The new action's id; 0 when one was already pending or none was stored.
 	 */
-	public static function schedule( string $hook, int $delay ): void {
+	public static function schedule( string $hook, int $delay ): int {
 		if ( self::pending( $hook ) ) {
-			return;
+			return 0;
 		}
-		as_schedule_single_action( Clock::now() + $delay, $hook, array(), self::GROUP );
+		return (int) as_schedule_single_action( Clock::now() + $delay, $hook, array(), self::GROUP );
 	}
 
 	/**

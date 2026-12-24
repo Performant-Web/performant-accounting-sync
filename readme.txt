@@ -41,6 +41,8 @@ Press Check before sending on the Settings tab.
 * In development. Refunds: the refund eligibility table decides waiting, waiting for its order, skipped or needs-attention.
 * In development. Refunds: a refund is built into the exact draft credit note (CreditNoteBuilder), ready to send.
 * In development. Recording: orders are recorded when they reach the trigger status, and changes to an order already in Xero are flagged.
+* In development. The Mapping and preview tab's mapping: accounts, tax sets and Scan orders, which finds the tax sets in the backfill window; REST `POST /mapping` and `POST /scan`; a scan that cannot be scheduled shows as stopped.
+* In development. The Settings tab: trigger status, start date, shared contact name and Keep data; REST `POST /settings`.
 * In development. The Mapping and preview tab's preview: the exact draft invoice for one order (no call to Xero), the fields that would leave the site, Switch syncing on and off, and Looks right, confirm; REST `GET /preview`, `POST /sync-on`, `POST /sync-off` and `POST /confirm`; a status line while syncing is on and nothing is confirmed.
 * In development. Sending: waiting orders go to Xero as draft invoices, one at a time, with the sending state, pacing and pauses.
 * In development. Sending: a record whose shared contact is already known is sent without waiting, so a batch sends up to 20 invoices.

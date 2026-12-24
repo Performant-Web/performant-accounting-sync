@@ -73,4 +73,11 @@ class RunnerTest extends WP_UnitTestCase {
 		Runner::schedule( self::HOOK, 0 );
 		$this->assertCount( 1, $this->ids( \ActionScheduler_Store::STATUS_PENDING ) );
 	}
+
+	public function test_schedule_answers_the_new_id_and_zero_when_pending(): void {
+		$id = Runner::schedule( self::HOOK, 0 );
+		$this->assertGreaterThan( 0, $id );
+		$this->assertSame( array( $id ), array_map( 'intval', $this->ids( \ActionScheduler_Store::STATUS_PENDING ) ) );
+		$this->assertSame( 0, Runner::schedule( self::HOOK, 0 ) );
+	}
 }
