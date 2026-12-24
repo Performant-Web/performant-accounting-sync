@@ -150,6 +150,38 @@ class LifecycleTest extends WP_UnitTestCase {
 		$this->assertFalse( wp_next_scheduled( 'perfacct_sync' ) );
 	}
 
+	/**
+	 * Ids of every action in a group, whatever its status.
+	 *
+	 * @param string $group Group slug.
+	 * @return int[]
+	 */
+	private function action_ids( string $group ): array {
+		$args = array(
+			'group'    => $group,
+			'per_page' => -1,
+			'status'   => '',
+		);
+		return array_map( 'intval', as_get_scheduled_actions( $args, 'ids' ) );
+	}
+
+	public function test_uninstall_deletes_our_scheduled_actions_and_the_group() {
+		global $wpdb;
+		$this->fill();
+		as_schedule_single_action( time() + 600, 'perfacct_sync', array(), 'perfacct' );
+		$cancelled = as_schedule_single_action( time() + 700, 'perfacct_reevaluate', array(), 'perfacct' );
+		as_unschedule_action( 'perfacct_reevaluate', array(), 'perfacct' );
+		$other = as_schedule_single_action( time() + 600, 'other_plugin_hook', array(), 'other-group' );
+		$this->assertNotSame( 0, $cancelled );
+
+		Lifecycle::uninstall();
+
+		$this->assertSame( array(), $this->action_ids( 'perfacct' ) );
+		$this->assertSame( array(), $wpdb->get_col( "SELECT slug FROM {$wpdb->prefix}actionscheduler_groups WHERE slug LIKE '%perfacct%'" ) );
+		$this->assertContains( $other, $this->action_ids( 'other-group' ), 'another group is left alone' );
+		\ActionScheduler::store()->delete_action( (string) $other );
+	}
+
 	public function test_uninstall_with_keep_data_keeps_the_data_but_not_the_secrets() {
 		$this->fill();
 		update_option( 'perfacct_keep_data', 1, false );

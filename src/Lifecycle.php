@@ -7,6 +7,7 @@
 
 namespace Performant\AccountingSync;
 
+use Performant\AccountingSync\Jobs\Runner;
 use Performant\AccountingSync\Xero\OAuth;
 use WP_Site;
 
@@ -227,6 +228,7 @@ final class Lifecycle {
 		}
 		$keep = (bool) get_option( 'perfacct_keep_data' );
 		self::unschedule();
+		Runner::delete_all();
 		self::delete_options( self::ALWAYS_REMOVED );
 		self::delete_options( self::matching_options( 'perfacct\_lock\_%' ) );
 		self::delete_options( self::matching_options( '\_transient\_perfacct\_%' ) );
