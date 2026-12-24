@@ -220,6 +220,119 @@ final class RecoveryTest extends WP_UnitTestCase {
 		return count( array_filter( XeroLab::invoices_held(), static fn( $i ) => $i['reference'] === $reference && ! in_array( $i['status'], array( 'DELETED', 'VOIDED' ), true ) ) );
 	}
 
+	/**
+	 * POST an owner action route as an administrator.
+	 *
+	 * @param int    $id      Record id.
+	 * @param string $action  Route action.
+	 * @param ?int   $version The version sent; the row's own when null.
+	 */
+	private function act( int $id, string $action, ?int $version = null ): \WP_REST_Response {
+		$admin = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		get_user_by( 'id', $admin )->add_cap( 'manage_woocommerce' );
+		if ( is_multisite() ) {
+			grant_super_admin( $admin );
+		}
+		wp_set_current_user( $admin );
+		$request = new \WP_REST_Request( 'POST', "/performant-accounting/v1/records/{$id}/{$action}" );
+		$request->set_header( 'Content-Type', 'application/json' );
+		$request->set_body( (string) wp_json_encode( array( 'version' => $version ?? (int) Ledger::get( $id )['version'] ) ) );
+		return rest_do_request( $request );
+	}
+
+	private function park( int $id, string $status ): void {
+		global $wpdb;
+		$wpdb->update( Lifecycle::records_table(), array( 'status' => $status ), array( 'id' => $id ) );
+	}
+
+	public function test_retry_a_failed_record_sends_again_with_attempt_two(): void {
+		list( $id, $order ) = $this->waiting();
+		$this->park( $id, 'failed' );
+		$response = $this->act( $id, 'retry' );
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertSame( 'waiting', $this->status( $id ) );
+		$this->assertSame( 2, (int) Ledger::get( $id )['attempt'] );
+		SyncJob::batch();
+		$posts = $this->invoice_posts();
+		$this->assertCount( 1, $posts );
+		$this->assertStringEndsWith( "-o-{$order->get_id()}-2", $posts[0]['idempotency_key'] );
+	}
+
+	public function test_send_anyway_pressed_twice_goes_up_once_and_posts_once(): void {
+		list( $id ) = $this->waiting();
+		$this->park( $id, 'needs_check' );
+		$version = (int) Ledger::get( $id )['version'];
+		$this->assertSame( 200, $this->act( $id, 'send-anyway', $version )->get_status() );
+		$second = $this->act( $id, 'send-anyway', $version );
+		$this->assertSame( 409, $second->get_status() );
+		$this->assertSame( 2, (int) Ledger::get( $id )['attempt'] );
+		SyncJob::batch();
+		$this->assertCount( 1, $this->invoice_posts() );
+	}
+
+	public function test_a_stale_version_and_a_wrong_status_are_refused(): void {
+		list( $id ) = $this->waiting();
+		$this->assertSame( 'perfacct_wrong_status', $this->act( $id, 'retry' )->get_data()['code'] );
+		$this->park( $id, 'failed' );
+		$this->assertSame( 'perfacct_changed', $this->act( $id, 'retry', 999 )->get_data()['code'] );
+		$this->assertSame( 404, $this->act( $id + 9999, 'retry', 0 )->get_status() );
+	}
+
+	public function test_look_again_finds_the_entry_or_goes_back_to_waiting(): void {
+		list( $id, $order ) = $this->waiting();
+		$this->park( $id, 'needs_check' );
+		$this->assertSame( 200, $this->act( $id, 'look-again' )->get_status() );
+		$this->assertSame( 'waiting', $this->status( $id ) );
+		$this->assertSame( 1, (int) Ledger::get( $id )['attempt'] );
+		$this->assertSame( 0, (int) Ledger::get( $id )['lookup_first'] );
+
+		XeroLab::seed_invoice( Ledger::get( $id )['reference'], '51.98' );
+		$this->park( $id, 'needs_check' );
+		$this->act( $id, 'look-again' );
+		$this->assertSame( 'created', $this->status( $id ) );
+	}
+
+	public function test_look_again_without_an_answer_stays_with_a_notice(): void {
+		list( $id ) = $this->waiting();
+		$this->park( $id, 'needs_check' );
+		XeroLab::queue( 'invoice_list', array( 'timeout' ) );
+		$response = $this->act( $id, 'look-again' );
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertSame( "Couldn't read from Xero; try again.", $response->get_data()['notice'] );
+		$this->assertSame( 'needs_check', $this->status( $id ) );
+	}
+
+	public function test_another_tenants_records_are_read_only_except_mark_handled_on_needs_check(): void {
+		global $wpdb;
+		list( $failed ) = $this->waiting();
+		list( $check )  = $this->waiting();
+		$this->park( $failed, 'failed' );
+		$this->park( $check, 'needs_check' );
+		$wpdb->query( $wpdb->prepare( 'UPDATE `' . Lifecycle::records_table() . '` SET tenant_id = %s WHERE id IN (%d,%d)', 'other-tenant', $failed, $check ) );
+		$this->assertSame( 'perfacct_read_only', $this->act( $failed, 'retry' )->get_data()['code'] );
+		$this->assertSame( 'perfacct_read_only', $this->act( $failed, 'handled' )->get_data()['code'] );
+		$this->assertSame( 200, $this->act( $check, 'handled' )->get_status() );
+		$this->assertSame( 'handled', $this->status( $check ) );
+	}
+
+	public function test_mark_handled_and_mark_resolved(): void {
+		list( $id ) = $this->waiting();
+		$this->park( $id, 'failed' );
+		$this->act( $id, 'handled' );
+		$row = Ledger::get( $id );
+		$this->assertSame( 'handled', $row['status'] );
+		$this->assertSame( get_current_user_id(), (int) $row['handled_by'] );
+
+		list( $mismatch ) = $this->waiting();
+		$this->park( $mismatch, 'created_mismatch' );
+		$this->assertSame( 1, Ledger::summary( XeroLab::TENANT_ONE )['created_mismatch']['changes'] );
+		$this->act( $mismatch, 'resolve' );
+		$row = Ledger::get( $mismatch );
+		$this->assertSame( 'created_mismatch', $row['status'] );
+		$this->assertNotEmpty( $row['resolved_at'] );
+		$this->assertSame( 0, Ledger::summary( XeroLab::TENANT_ONE )['created_mismatch']['changes'] );
+	}
+
 	public function test_crash_after_sending_is_looked_up_then_sent_once(): void {
 		list( $id, $order ) = $this->waiting();
 		XeroLab::ignore_idempotency( true );

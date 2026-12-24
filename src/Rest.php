@@ -112,6 +112,14 @@ final class Rest {
 		self::route( 'POST', '/confirm', array( self::class, 'confirm' ), array( 'order' => array( 'type' => 'integer' ) ) );
 		self::route( 'GET', '/status', array( self::class, 'status' ) );
 		self::route( 'GET', '/records', array( self::class, 'records' ), array_fill_keys( array( 'status', 'change', 'from', 'to', 'tenant', 'page' ), array( 'type' => array( 'string', 'integer' ) ) ) );
+		foreach ( array( 'retry', 'look-again', 'send-anyway', 'handled', 'resolve' ) as $action ) {
+			self::route(
+				'POST',
+				'/records/(?P<id>\\d+)/' . $action,
+				static fn( WP_REST_Request $request ) => self::record_action( $request, $action ),
+				array( 'version' => array( 'type' => array( 'string', 'integer' ) ) )
+			);
+		}
 		self::route( 'POST', '/check-before-sending', array( self::class, 'check_before_sending' ) );
 	}
 
@@ -160,6 +168,28 @@ final class Rest {
 			'total' => $page['total'],
 			'page'  => $parsed['page'],
 		);
+	}
+
+	/**
+	 * POST /records/<id>/<action>: an owner action on one record (F5), answering the row again.
+	 *
+	 * @param WP_REST_Request $request The request.
+	 * @param string          $action  retry|look-again|send-anyway|handled|resolve.
+	 * @return array<string, mixed>|WP_Error
+	 */
+	public static function record_action( WP_REST_Request $request, string $action ) {
+		$id     = (int) $request['id'];
+		$result = Ledger::act( $id, (int) $request->get_param( 'version' ), $action, get_current_user_id() );
+		$notice = null;
+		if ( $result instanceof WP_Error ) {
+			if ( 'perfacct_unanswered' !== $result->get_error_code() ) {
+				return $result;
+			}
+			$notice = $result->get_error_message();
+		}
+		$row    = Ledger::get( $id );
+		$answer = array( 'record' => $row ? ReconciliationTab::row( $row ) : null );
+		return null === $notice ? $answer : $answer + array( 'notice' => $notice );
 	}
 
 	/**

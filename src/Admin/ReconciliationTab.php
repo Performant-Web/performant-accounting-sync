@@ -108,6 +108,7 @@ final class ReconciliationTab {
 			: admin_url( 'post.php?post=' . $id . '&action=edit' );
 		return array(
 			'id'           => (int) $row['id'],
+			'version'      => (int) $row['version'],
 			'doc_type'     => (string) $row['doc_type'],
 			'document'     => (string) $row['doc_number'],
 			'document_url' => $url,
@@ -268,8 +269,75 @@ final class ReconciliationTab {
 			),
 		);
 		echo '<td>' . wp_kses( self::fix_html( $r['fix'], $view ), $allowed ) . ( 'none' !== $r['wc_change'] ? ' ' . esc_html( sprintf( '(%s)', $r['wc_change'] ) ) : '' ) . '</td>';
-		// Actions come with the next issue; only the current organisation's rows will get them.
-		echo '<td data-perfacct-actions' . ( $current ? '' : ' data-perfacct-readonly' ) . '></td></tr>';
+		echo '<td data-perfacct-actions' . ( $current ? '' : ' data-perfacct-readonly' ) . '>' . wp_kses( self::actions_html( $row, $r, $current ), self::button_tags() ) . '<span class="perfacct-row-error" role="alert" data-perfacct-row-error hidden></span></td></tr>';
+	}
+
+	/**
+	 * The tags the action buttons use.
+	 *
+	 * @return array<string, array<string, bool>>
+	 */
+	private static function button_tags(): array {
+		return array(
+			'a'      => array(
+				'href'  => true,
+				'class' => true,
+			),
+			'button' => array(
+				'type'                  => true,
+				'class'                 => true,
+				'data-perfacct-action'  => true,
+				'data-perfacct-version' => true,
+				'data-perfacct-confirm' => true,
+			),
+		);
+	}
+
+	/**
+	 * The row's buttons: only for statuses the action allows; another organisation's rows get Mark handled on `needs_check` only.
+	 *
+	 * @param array<string, mixed> $row     Ledger row.
+	 * @param array<string, mixed> $r       The row as shown.
+	 * @param bool                 $current Whether it is the current organisation's.
+	 */
+	private static function actions_html( array $row, array $r, bool $current ): string {
+		$status = (string) $row['status'];
+		$out    = array();
+		if ( $current && 'order' === $r['doc_type'] ) {
+			$url   = admin_url( 'admin.php?page=' . Screen::SLUG . '&tab=mapping&perfacct_order=' . (int) $row['doc_id'] );
+			$out[] = '<a class="button" href="' . esc_url( $url ) . '">' . esc_html__( 'Preview', 'performant-accounting-sync-for-woocommerce' ) . '</a>';
+		}
+		$buttons = array();
+		if ( $current ) {
+			$buttons = array(
+				'retry'       => array( 'failed' ),
+				'look-again'  => array( 'needs_check' ),
+				'send-anyway' => array( 'needs_check' ),
+			);
+		}
+		$buttons['handled'] = 'needs_check' === $status || $current ? array( 'failed', 'needs_manual', 'needs_check', 'needs_mapping', 'waiting_order' ) : array();
+		if ( $current && ( 'created_mismatch' === $status || 'none' !== $r['wc_change'] ) && ! $r['resolved'] && in_array( $status, array( 'created_mismatch', 'created', 'found_existing' ), true ) ) {
+			$buttons['resolve'] = array( $status );
+		}
+		$labels = array(
+			'retry'       => __( 'Retry', 'performant-accounting-sync-for-woocommerce' ),
+			'look-again'  => __( 'Look again', 'performant-accounting-sync-for-woocommerce' ),
+			'send-anyway' => __( 'Send anyway', 'performant-accounting-sync-for-woocommerce' ),
+			'handled'     => __( 'Mark handled', 'performant-accounting-sync-for-woocommerce' ),
+			'resolve'     => __( 'Mark resolved', 'performant-accounting-sync-for-woocommerce' ),
+		);
+		foreach ( $buttons as $action => $statuses ) {
+			if ( ! in_array( $status, $statuses, true ) ) {
+				continue;
+			}
+			$confirm = '';
+			if ( 'send-anyway' === $action ) {
+				/* translators: %s: the document. */
+				$confirm = ' data-perfacct-confirm="' . esc_attr( sprintf( __( 'Create a new draft for %s? Only do this if it is not in Xero.', 'performant-accounting-sync-for-woocommerce' ), (string) $r['document'] ) ) . '"';
+			}
+			$out[] = '<button type="button" class="button" data-perfacct-action="POST /records/' . (int) $r['id'] . '/' . $action . '" data-perfacct-version="' . (int) $r['version'] . '"' . $confirm . '>' . esc_html( $labels[ $action ] ) . '</button>';
+		}
+		return implode( ' ', $out );
 	}
 
 	/**
