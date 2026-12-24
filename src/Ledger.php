@@ -610,6 +610,69 @@ final class Ledger {
 	}
 
 	/**
+	 * Statuses whose records Remove old records may delete (SPEC F7).
+	 */
+	private const REMOVABLE = "'created','created_mismatch','found_existing','skipped','handled'";
+
+	/**
+	 * The date 13 calendar months before today (UTC), as Y-m-d: what Remove old records cuts at.
+	 */
+	public static function cutoff(): string {
+		$today = new \DateTimeImmutable( '@' . Clock::now() );
+		$month = $today->modify( 'first day of this month' )->modify( '-13 months' );
+		$day   = min( (int) $today->format( 'j' ), (int) $month->format( 't' ) );
+		return $month->setDate( (int) $month->format( 'Y' ), (int) $month->format( 'n' ), $day )->format( 'Y-m-d' );
+	}
+
+	/**
+	 * Count, or delete, the tenant's records dated before the cut-off that are in Xero, skipped or handled; an
+	 * order's record stays while one of its refund records is in another status. Moves the start date and stores
+	 * `removed_before` only when something was deleted (SPEC F7).
+	 *
+	 * @param string $tenant_id Xero tenant id.
+	 * @param bool   $dry_run   Only count.
+	 * @return array{count:int,cutoff:string,removed:bool}|WP_Error
+	 */
+	public static function remove_old( string $tenant_id, bool $dry_run ) {
+		global $wpdb;
+		$table  = Lifecycle::records_table();
+		$cutoff = self::cutoff();
+		$from   = "FROM `{$table}` t WHERE t.tenant_id = %s AND t.doc_date < %s AND t.status IN (" . self::REMOVABLE . ") AND NOT ( t.doc_type = 'order' AND EXISTS ( SELECT 1 FROM `{$table}` r WHERE r.tenant_id = t.tenant_id AND r.order_id = t.order_id AND r.doc_type = 'refund' AND r.status NOT IN (" . self::REMOVABLE . ') ) )';
+		$args   = array( $tenant_id, $cutoff . ' 00:00:00' );
+		$old    = $wpdb->suppress_errors( true );
+		$count  = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) ' . $from, $args ) ); // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Placeholders are in $from.
+		$result = array(
+			'count'   => $count,
+			'cutoff'  => $cutoff,
+			'removed' => false,
+		);
+		if ( $dry_run || 0 === $count ) {
+			$wpdb->suppress_errors( $old );
+			return $result;
+		}
+		do {
+			$ids = $wpdb->get_col( $wpdb->prepare( 'SELECT t.id ' . $from . ' LIMIT 1000', $args ) ); // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Placeholders are in $from.
+			if ( $ids && false === $wpdb->query( 'DELETE FROM `' . $table . '` WHERE id IN (' . implode( ',', array_map( 'intval', $ids ) ) . ')' ) ) {
+				$ids = null;
+			}
+			if ( null === $ids || '' !== $wpdb->last_error ) {
+				$error = new WP_Error( 'perfacct_db_error', (string) $wpdb->last_error, array( 'status' => 500 ) );
+				$wpdb->suppress_errors( $old );
+				return $error;
+			}
+		} while ( $ids );
+		$wpdb->suppress_errors( $old );
+		$changes = array( 'removed_before' => $cutoff );
+		$start   = (string) Settings::get()['start_date'];
+		if ( '' !== $start && $start < $cutoff ) {
+			$changes['start_date'] = $cutoff;
+		}
+		Settings::update( $changes );
+		$result['removed'] = true;
+		return $result;
+	}
+
+	/**
 	 * Rows in the table, over all tenants; 0 when the table is missing.
 	 */
 	private static function count(): int {

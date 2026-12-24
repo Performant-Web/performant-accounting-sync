@@ -125,6 +125,26 @@ final class Rest {
 		self::route( 'POST', '/records/check', array( self::class, 'check_records' ), array( 'ids' => array( 'type' => 'array' ) ) );
 		self::route( 'POST', '/check-before-sending', array( self::class, 'check_before_sending' ) );
 		self::route( 'POST', '/backfill', array( self::class, 'backfill' ) );
+		self::route( 'POST', '/records/cleanup', array( self::class, 'cleanup' ), array( 'dry_run' => array( 'type' => array( 'boolean', 'string', 'integer' ) ) ) );
+	}
+
+	/**
+	 * POST /records/cleanup: Remove old records, or with dry_run only the count (F7).
+	 *
+	 * @param WP_REST_Request $request The request.
+	 * @return array{count:int,cutoff:string,removed:bool}|WP_Error
+	 */
+	public static function cleanup( WP_REST_Request $request ) {
+		$tenant = OAuth::tenant();
+		$dry    = in_array( $request->get_param( 'dry_run' ), array( true, 1, '1', 'true' ), true );
+		if ( null === $tenant ) {
+			return array(
+				'count'   => 0,
+				'cutoff'  => Ledger::cutoff(),
+				'removed' => false,
+			);
+		}
+		return Ledger::remove_old( $tenant['id'], $dry );
 	}
 
 	/**

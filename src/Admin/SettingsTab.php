@@ -10,6 +10,7 @@ namespace Performant\AccountingSync\Admin;
 use Performant\AccountingSync\Contacts;
 use Performant\AccountingSync\Core\Clock;
 use Performant\AccountingSync\Jobs\Runner;
+use Performant\AccountingSync\Ledger;
 use Performant\AccountingSync\Mapping;
 use Performant\AccountingSync\Settings;
 use Performant\AccountingSync\Xero\OAuth;
@@ -35,6 +36,7 @@ final class SettingsTab {
 		echo '<p><button type="submit" class="button button-primary">' . esc_html__( 'Save', 'performant-accounting-sync-for-woocommerce' ) . '</button></p></form>';
 		self::check_before_sending();
 		self::backfill();
+		self::remove_old();
 	}
 
 	/**
@@ -68,6 +70,27 @@ final class SettingsTab {
 		echo '<p><button type="button" class="button" data-perfacct-action="POST /backfill">' . esc_html__( 'Find past orders and refunds', 'performant-accounting-sync-for-woocommerce' ) . '</button></p>';
 		/* translators: %s: a date. */
 		echo '<p class="description">' . esc_html( sprintf( __( 'Looks for orders and refunds since %s that have no record yet, for example from while the plugin was off.', 'performant-accounting-sync-for-woocommerce' ), $from ) ) . '</p>';
+	}
+
+	/**
+	 * The Remove old records row, with the count in the confirmation (F7).
+	 */
+	private static function remove_old(): void {
+		$tenant = OAuth::tenant();
+		$answer = null === $tenant ? null : Ledger::remove_old( $tenant['id'], true );
+		$count  = is_array( $answer ) ? $answer['count'] : 0;
+		$cutoff = Ledger::cutoff();
+		$date   = (string) wp_date( (string) get_option( 'date_format' ), (int) strtotime( $cutoff . ' UTC' ) );
+		echo '<h2>' . esc_html__( 'Remove old records', 'performant-accounting-sync-for-woocommerce' ) . '</h2>';
+		/* translators: %s: a date. */
+		echo '<p class="description">' . esc_html( sprintf( __( "Removes the records of documents dated before %s that are in Xero, skipped or handled. Those documents can't be recorded again.", 'performant-accounting-sync-for-woocommerce' ), $date ) ) . '</p>';
+		if ( $count < 1 ) {
+			echo '<p data-perfacct-no-old-records>' . esc_html__( 'No records are old enough to remove.', 'performant-accounting-sync-for-woocommerce' ) . '</p>';
+			return;
+		}
+		/* translators: 1: number of records, 2: a date. */
+		$confirm = sprintf( _n( "Remove %1\$d record dated before %2\$s? This can't be undone.", "Remove %1\$d records dated before %2\$s? This can't be undone.", $count, 'performant-accounting-sync-for-woocommerce' ), $count, $date );
+		echo '<p><button type="button" class="button" data-perfacct-action="POST /records/cleanup" data-perfacct-confirm="' . esc_attr( $confirm ) . '">' . esc_html__( 'Remove old records', 'performant-accounting-sync-for-woocommerce' ) . '</button></p>';
 	}
 
 	/**
