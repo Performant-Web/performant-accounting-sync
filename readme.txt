@@ -23,9 +23,16 @@ This plugin connects to Xero, only after the site owner connects their Xero orga
 
 Xero's [terms of use](https://www.xero.com/legal/terms/) and [privacy notice](https://www.xero.com/legal/privacy/) apply.
 
+== Frequently Asked Questions ==
+
+= I restored a backup. What do I do? =
+
+Press Check before sending on the Settings tab.
+
 == Changelog ==
 
 = 0.1.0 =
+* In development. Starting a send: switching syncing on, confirming a preview, connecting, Refresh from Xero and reactivating start a run a minute later; saving the mapping or refreshing re-evaluates orders that needed mapping or attention; Check before sending on the Settings tab (REST `POST /check-before-sending`) makes every document not yet in Xero be looked up there first, as connecting and switching on again after a site address change do.
 * In development. Refunds: a refund is recorded when it is made, waits for its order's record, and follows it.
 * In development. Refunds: the refund eligibility table decides waiting, waiting for its order, skipped or needs-attention.
 * In development. Refunds: a refund is built into the exact draft credit note (CreditNoteBuilder), ready to send.

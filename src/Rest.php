@@ -10,7 +10,9 @@ namespace Performant\AccountingSync;
 use Performant\AccountingSync\Admin\SettingsTab;
 use Performant\AccountingSync\Admin\Preview;
 use Performant\AccountingSync\Jobs\Runner;
+use Performant\AccountingSync\Jobs\ReevaluateJob;
 use Performant\AccountingSync\Jobs\ScanJob;
+use Performant\AccountingSync\Jobs\SyncJob;
 use Performant\AccountingSync\Xero\Lists;
 use Performant\AccountingSync\Xero\OAuth;
 use WP_Error;
@@ -108,6 +110,7 @@ final class Rest {
 		self::route( 'POST', '/sync-off', array( self::class, 'sync_off' ) );
 		self::route( 'POST', '/confirm', array( self::class, 'confirm' ), array( 'order' => array( 'type' => 'integer' ) ) );
 		self::route( 'GET', '/status', array( self::class, 'status' ) );
+		self::route( 'POST', '/check-before-sending', array( self::class, 'check_before_sending' ) );
 	}
 
 	/**
@@ -163,6 +166,7 @@ final class Rest {
 		if ( is_wp_error( $saved ) ) {
 			return $saved;
 		}
+		ReevaluateJob::start( $tenant['id'], array( 'needs_mapping', 'needs_manual' ) );
 		return array(
 			'saved'                => true,
 			'confirmation_cleared' => $had && '' === (string) $saved['confirmed_hash'],
@@ -232,6 +236,8 @@ final class Rest {
 			return self::error( 'perfacct_mapping_incomplete', __( 'Choose the sales account and the rate for lines with no tax first.', 'performant-accounting-sync-for-woocommerce' ), 409 );
 		}
 		Settings::set_sync_on( true );
+		self::after_address_change( $ready['id'] );
+		SyncJob::kick();
 		if ( '' === (string) $settings['start_date'] ) {
 			$settings = Settings::update( array( 'start_date' => wp_date( 'Y-m-d' ) ) );
 		}
@@ -279,7 +285,48 @@ final class Rest {
 				'confirmed_hash' => Mapping::hash(),
 			)
 		);
+		SyncJob::kick();
 		return array( 'confirmed' => true );
+	}
+
+	/**
+	 * Switching on again after header line 3: take the new address and look up whatever is not yet in Xero
+	 * before it is sent (F4 A copied or restored site). Line 3 clears.
+	 *
+	 * @param string $tenant_id Organisation id.
+	 */
+	private static function after_address_change( string $tenant_id ): void {
+		$state = Settings::state();
+		if ( empty( $state['address_changed_at'] ) && get_option( 'siteurl' ) === ( $state['siteurl'] ?? null ) ) {
+			return;
+		}
+		Settings::update_state(
+			array(
+				'siteurl'            => get_option( 'siteurl' ),
+				'address_changed_at' => null,
+			)
+		);
+		Ledger::flag_lookup_first( $tenant_id );
+	}
+
+	/**
+	 * POST /check-before-sending: after a restore, every record not yet in Xero is looked up there before
+	 * it is sent (F7, F4 A copied or restored site).
+	 *
+	 * @return array{flagged:int,message:string}|WP_Error
+	 */
+	public static function check_before_sending() {
+		$tenant = OAuth::tenant();
+		if ( null === $tenant ) {
+			return self::error( 'perfacct_not_connected', __( 'Connect to Xero first.', 'performant-accounting-sync-for-woocommerce' ), 409 );
+		}
+		$flagged = Ledger::flag_lookup_first( $tenant['id'] );
+		SyncJob::kick();
+		return array(
+			'flagged' => $flagged,
+			/* translators: %d: number of documents. */
+			'message' => sprintf( _n( '%d document will be checked in Xero before it is sent.', '%d documents will be checked in Xero before they are sent.', $flagged, 'performant-accounting-sync-for-woocommerce' ), $flagged ),
+		);
 	}
 
 	/**
@@ -398,6 +445,8 @@ final class Rest {
 		if ( ! Lists::refresh( $client, $tenant['id'] ) ) {
 			return self::error( 'perfacct_xero_unreadable', Lists::ERROR_TEXT, 502 );
 		}
+		ReevaluateJob::start( $tenant['id'], array( 'needs_mapping' ) );
+		SyncJob::kick();
 		$lists = (array) ( Settings::cache()['lists'] ?? array() );
 		return array(
 			'organisation' => self::organisation_summary(),

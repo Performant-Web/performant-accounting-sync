@@ -40,6 +40,14 @@ final class SyncJob {
 	}
 
 	/**
+	 * Start a run 60 seconds from now unless one is pending (F4 Scheduling). Harmless when sending is
+	 * not allowed: the run makes no call.
+	 */
+	public static function kick(): void {
+		Runner::schedule( Runner::SYNC_HOOK, 60 );
+	}
+
+	/**
 	 * Is sending allowed now (SPEC §8 Words)?
 	 */
 	public static function allowed(): bool {

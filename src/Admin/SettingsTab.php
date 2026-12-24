@@ -32,6 +32,17 @@ final class SettingsTab {
 		self::row( 'perfacct-keep-data', __( 'Keep data', 'performant-accounting-sync-for-woocommerce' ), self::keep_data() );
 		echo '</tbody></table>';
 		echo '<p><button type="submit" class="button button-primary">' . esc_html__( 'Save', 'performant-accounting-sync-for-woocommerce' ) . '</button></p></form>';
+		self::check_before_sending();
+	}
+
+	/**
+	 * The Check before sending button (F7); its answer, or the route's error, shows beside it or in the error notice.
+	 */
+	private static function check_before_sending(): void {
+		echo '<h2>' . esc_html__( 'After restoring a backup', 'performant-accounting-sync-for-woocommerce' ) . '</h2>';
+		echo '<p><button type="button" class="button" data-perfacct-action="POST /check-before-sending" data-perfacct-result="perfacct-check-result">' . esc_html__( 'Check before sending', 'performant-accounting-sync-for-woocommerce' ) . '</button> ';
+		echo '<span id="perfacct-check-result" role="status"></span></p>';
+		echo '<p class="description">' . esc_html__( 'After restoring a database backup, press this: every document not yet in Xero is looked up there before it is sent.', 'performant-accounting-sync-for-woocommerce' ) . '</p>';
 	}
 
 	/**
