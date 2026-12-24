@@ -46,6 +46,10 @@ final class Plugin {
 		add_action( Jobs\Runner::SYNC_HOOK, array( Jobs\SyncJob::class, 'run' ) );
 		add_action( Jobs\ReevaluateJob::HOOK, array( Jobs\ReevaluateJob::class, 'run' ) );
 
+		if ( defined( 'WP_CLI' ) && WP_CLI ) {
+			\WP_CLI::add_command( 'performant-accounting', Cli::class );
+		}
+
 		/**
 		 * Fires once the plugin has booted.
 		 */

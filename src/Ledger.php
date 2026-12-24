@@ -533,6 +533,31 @@ final class Ledger {
 	}
 
 	/**
+	 * A bounded slice of a tenant's records, newest document first, for WP-CLI (no date window).
+	 *
+	 * @param string      $tenant_id Xero tenant id.
+	 * @param string|null $status    Only this status, or null.
+	 * @param int         $limit     At most this many rows.
+	 * @param int         $offset    Rows to skip.
+	 * @return array<int, array<string, mixed>>
+	 */
+	public static function slice( string $tenant_id, ?string $status, int $limit, int $offset ): array {
+		global $wpdb;
+		$where = 'tenant_id = %s';
+		$args  = array( $tenant_id );
+		if ( null !== $status ) {
+			$where .= ' AND status = %s';
+			$args[] = $status;
+		}
+		$args[] = $limit;
+		$args[] = $offset;
+		$old    = $wpdb->suppress_errors( true );
+		$rows   = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM `' . Lifecycle::records_table() . "` WHERE {$where} ORDER BY doc_date DESC, id DESC LIMIT %d OFFSET %d", $args ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders
+		$wpdb->suppress_errors( $old );
+		return is_array( $rows ) ? $rows : array();
+	}
+
+	/**
 	 * The tenant of the newest record, for when no organisation is connected.
 	 */
 	public static function newest_tenant(): string {

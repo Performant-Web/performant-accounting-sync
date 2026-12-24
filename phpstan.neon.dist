@@ -10,3 +10,4 @@ parameters:
 		- src
 	bootstrapFiles:
 		- tests/phpstan-bootstrap.php
+		- tests/phpstan-wpcli-stubs.php
