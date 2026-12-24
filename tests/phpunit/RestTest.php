@@ -7,6 +7,8 @@
 
 namespace Performant\AccountingSync\Tests;
 
+use Performant\AccountingSync\Core\Clock;
+use Performant\AccountingSync\Jobs\SyncJob;
 use Performant\AccountingSync\Ledger;
 use Performant\AccountingSync\Lifecycle;
 use Performant\AccountingSync\Mapping;
@@ -438,6 +440,101 @@ final class RestTest extends WP_UnitTestCase {
 		$this->assertSame( 1, (int) $after['label_checked'] );
 		$this->assertNull( $after['xero_id'] );
 		$this->assertNull( $after['xero_status'] );
+	}
+
+	public function test_create_again_then_one_batch_posts_once_with_attempt_two_and_no_label_lookup(): void {
+		if ( ! class_exists( 'WC_Order' ) || ! function_exists( 'as_schedule_single_action' ) ) {
+			$this->markTestSkipped( 'WooCommerce is not active.' );
+		}
+		$this->connect_through( 'one' );
+		Settings::update(
+			array(
+				'trigger_status'   => 'completed',
+				'account_sales'    => '200',
+				'account_shipping' => '260',
+				'account_fees'     => '400',
+				'tax_none'         => 'NONE',
+			)
+		);
+		Settings::update( array( 'confirmed_hash' => Mapping::hash() ) );
+		Settings::set_sync_on( true );
+		Clock::$fake_sleep = true;
+
+		// Real tables, as RecoveryTest has them: the contact lookup checks the table exists.
+		remove_filter( 'query', array( $this, '_create_temporary_tables' ) );
+		remove_filter( 'query', array( $this, '_drop_temporary_tables' ) );
+		global $wpdb;
+		$wpdb->query( 'DROP TABLE IF EXISTS `' . Lifecycle::records_table() . '`' ); // phpcs:ignore WordPress.DB
+		$wpdb->query( 'DROP TABLE IF EXISTS `' . Lifecycle::contacts_table() . '`' ); // phpcs:ignore WordPress.DB
+		delete_option( 'perfacct_db_version' );
+		Lifecycle::install();
+		$wpdb->query( 'START TRANSACTION' ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$line = new \WC_Order_Item_Product();
+		$line->set_name( 'Blue Mug' );
+		$line->set_quantity( 1 );
+		$line->set_subtotal( '10' );
+		$line->set_total( '10' );
+		$order = new \WC_Order();
+		$order->set_currency( 'CAD' );
+		$order->add_item( $line );
+		$order->set_total( '10.00' );
+		$order->set_status( 'completed' );
+		$order->save();
+		$id = (int) Ledger::insert(
+			array(
+				'tenant_id'  => OAuth::tenant()['id'],
+				'doc_type'   => 'order',
+				'doc_id'     => $order->get_id(),
+				'order_id'   => $order->get_id(),
+				'doc_number' => (string) $order->get_order_number(),
+				'doc_date'   => '2026-01-01 00:00:00',
+				'wc_total'   => '10.0000',
+				'currency'   => 'CAD',
+				'reference'  => Ledger::reference( $order ),
+				'status'     => 'created',
+			)
+		)['id'];
+		$wpdb->update( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			Lifecycle::records_table(),
+			array(
+				'status'      => 'created',
+				'xero_id'     => 'a0000000-0000-4000-8000-000000000001',
+				'xero_number' => 'INV-1',
+				'xero_status' => 'DELETED',
+			),
+			array( 'id' => $id )
+		);
+		$version = (int) Ledger::get( $id )['version'];
+		$this->assertSame( 200, $this->post( "/records/{$id}/create-again", array( 'version' => $version ) )->get_status() );
+		$before = count( XeroLab::requests() );
+
+		SyncJob::batch();
+
+		$seen  = array_slice( XeroLab::requests(), $before );
+		$posts = array_values( array_filter( $seen, static fn( $r ) => 'POST' === $r['method'] && '/api.xro/2.0/Invoices' === $r['path'] ) );
+		$this->assertCount( 1, $posts );
+		$this->assertStringEndsWith( "-o-{$order->get_id()}-2", $posts[0]['idempotency_key'] );
+		foreach ( $seen as $request ) {
+			$this->assertStringNotContainsString( 'Reference.StartsWith', (string) ( $request['where'] ?? '' ) );
+		}
+	}
+
+	public function test_with_the_records_table_missing_check_answers_empty_and_create_again_404s(): void {
+		$this->connect_through( 'one' );
+		remove_filter( 'query', array( $this, '_create_temporary_tables' ) );
+		remove_filter( 'query', array( $this, '_drop_temporary_tables' ) );
+		global $wpdb;
+		$wpdb->query( 'DROP TABLE IF EXISTS `' . Lifecycle::records_table() . '`' ); // phpcs:ignore WordPress.DB
+		$before = count( XeroLab::requests() );
+		$check  = $this->post( '/records/check', array( 'ids' => array( 1 ) ) );
+		$this->assertSame( 200, $check->get_status() );
+		$this->assertSame( array(), $check->get_data()['records'] );
+		$this->assertSame( $before, count( XeroLab::requests() ) );
+		$again = $this->post( '/records/1/create-again', array( 'version' => 0 ) );
+		$this->assertSame( 404, $again->get_status() );
+		$this->assertSame( 'perfacct_not_found', $this->code( $again ) );
+		Lifecycle::install();
+		$wpdb->query( 'START TRANSACTION' ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	}
 
 	public function test_create_again_refuses_another_tenants_record(): void {
