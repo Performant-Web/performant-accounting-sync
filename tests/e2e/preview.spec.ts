@@ -15,6 +15,8 @@ const OPTIONS = 'perfacct_credentials perfacct_tokens perfacct_state perfacct_ca
 function reset(): void {
 	wpCli( `option delete ${ OPTIONS }` );
 	wpCli( 'transient delete --all' );
+	// Actions an earlier spec or run left pending (a sync kicked by its Connect) must not run during this one.
+	wpCli( `eval 'as_unschedule_all_actions( "", array(), "perfacct" );'` );
 }
 
 test.describe( 'Mapping and preview tab', () => {
@@ -22,6 +24,11 @@ test.describe( 'Mapping and preview tab', () => {
 		await setPluginStatus( requestUtils, 'active' );
 		testsCli( `mkdir -p wp-content/mu-plugins && cp ${ LAB } wp-content/mu-plugins/perfacct-xero-lab.php && rm -f ${ LAB_FILES } && echo '{"connections":"one"}' > wp-content/perfacct-lab.json` );
 		reset();
+		// On a fresh site Action Scheduler may not have finished moving its old post-based actions to its tables
+		// (#96). Until it does, its store is the hybrid one, and `run --group=perfacct` asks the old post store,
+		// which has no perfacct group and throws "does not exist" while our pending action waits in the tables.
+		// Finish the move now, as its runner would later; once done the command is gone and this is a no-op.
+		wpCli( 'action-scheduler migrate' );
 		wpCli( `eval-file ${ ORDERS } make` );
 	} );
 
@@ -52,6 +59,9 @@ test.describe( 'Mapping and preview tab', () => {
 		await expect( page.locator( '.perfacct[data-perfacct-ready]' ) ).toBeAttached();
 		await page.getByRole( 'button', { name: 'Connect to Xero' } ).click();
 		await expect( page.locator( '[data-perfacct-connected]' ) ).toBeVisible();
+		// Connect kicks a sync for 60 s later, and the admin pages' async runner would run it mid-test and call
+		// the lab. The checks below are about the scan and the preview only, so take it out.
+		wpCli( `eval 'as_unschedule_all_actions( "perfacct_sync", array(), "perfacct" );'` );
 
 		// Opening the tab starts the scan; the tab reloads itself when it ends.
 		await page.goto( TAB );

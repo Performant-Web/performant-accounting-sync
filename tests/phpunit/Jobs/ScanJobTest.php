@@ -33,6 +33,7 @@ class ScanJobTest extends WP_UnitTestCase {
 	public function tear_down(): void {
 		Clock::reset();
 		remove_all_filters( 'woocommerce_order_get_items' );
+		remove_all_filters( 'pre_as_schedule_single_action' );
 		parent::tear_down();
 	}
 
@@ -220,7 +221,6 @@ class ScanJobTest extends WP_UnitTestCase {
 		Events::clear();
 		add_filter( 'pre_as_schedule_single_action', '__return_zero' );
 		$this->assertFalse( ScanJob::start() );
-		remove_filter( 'pre_as_schedule_single_action', '__return_zero' );
 
 		$this->assertSame( 'failed', Runner::progress( 'scan' )['status'] );
 		$lines = array_filter(
