@@ -26,7 +26,7 @@ final class SyncPause {
 	public static function day_spent(): bool {
 		$remaining = Settings::state()['day_remaining'] ?? null;
 		if ( is_numeric( $remaining ) && (int) $remaining <= self::DAY_MARGIN ) {
-			self::pause_until( self::next_reset() );
+			self::pause_until( self::next_reset(), 'day' );
 			return true;
 		}
 		return false;
@@ -42,6 +42,7 @@ final class SyncPause {
 			Settings::update_state(
 				array(
 					'pause_until'   => null,
+					'pause_reason'  => null,
 					'day_remaining' => null,
 				)
 			);
@@ -64,10 +65,16 @@ final class SyncPause {
 	/**
 	 * Stop sending until the time.
 	 *
-	 * @param int $time Unix time.
+	 * @param int    $time   Unix time.
+	 * @param string $reason 'day' for Xero's daily limit.
 	 */
-	public static function pause_until( int $time ): void {
-		Settings::update_state( array( 'pause_until' => Clock::mysql( $time ) ) );
+	public static function pause_until( int $time, string $reason = '' ): void {
+		Settings::update_state(
+			array(
+				'pause_until'  => Clock::mysql( $time ),
+				'pause_reason' => $reason,
+			)
+		);
 	}
 
 	/**

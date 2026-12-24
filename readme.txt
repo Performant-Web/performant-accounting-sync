@@ -19,6 +19,7 @@ This plugin connects to Xero, only after the site owner connects their Xero orga
 
 * `login.xero.com` and `identity.xero.com`: when you press Connect to Xero, your browser goes to Xero's login page and the site then exchanges the returned code for access tokens, using your own Xero app's client id and secret. The site calls `identity.xero.com` again to refresh the tokens whenever it needs them and to revoke them when you disconnect or uninstall. No order data is sent.
 * `api.xero.com`: to list the organisations you connected (when you press Connect), to read the organisation, accounts and tax rates (Connect and Refresh from Xero), to read the status of entries (Check in Xero), and, only while syncing is allowed (connected, switched on by you and a preview confirmed), to look up and create contacts and draft invoices and credit notes. For each invoice and credit note: the reference (with the order number), date, currency, line descriptions (product names, SKUs, variation attributes, shipping method, fee names), quantities, amounts, account codes, tax rates and tax amounts. For the contact, by default one shared contact name ("Web store customers" unless you change it). Only if you choose a contact per customer on the Settings tab are the customer's billing name or company, email address and billing address sent, on their first sale. Never sent: shipping address, phone, customer note, order notes, IP address, user agent, payment method or details, coupon codes, customer account data.
+* `go.xero.com`: only links on the Status and Reconciliation tabs that open an invoice or credit note in Xero. Your browser opens it when you click one; the plugin itself never contacts it and sends nothing there.
 * `developer.xero.com`: only a link on the Connection tab to Xero's developer portal, where you create your own Xero app. Your browser opens it when you click it; the plugin itself never contacts it and sends nothing there.
 
 Xero's [terms of use](https://www.xero.com/legal/terms/) and [privacy notice](https://www.xero.com/legal/privacy/) apply.
@@ -32,6 +33,7 @@ Press Check before sending on the Settings tab.
 == Changelog ==
 
 = 0.1.0 =
+* In development. The Reconciliation tab (the first tab): counts per status for a period, a filtered list of records with Xero's own message, and the status header's lines for the daily limit, a full ledger, records that need attention, and sending; REST `GET /records`.
 * In development. Starting a send: switching syncing on, confirming a preview, connecting, Refresh from Xero and reactivating start a run a minute later; saving the mapping or refreshing re-evaluates orders that needed mapping or attention; Check before sending on the Settings tab (REST `POST /check-before-sending`) makes every document not yet in Xero be looked up there first, as connecting and switching on again after a site address change do.
 * In development. Refunds: a refund is recorded when it is made, waits for its order's record, and follows it.
 * In development. Refunds: the refund eligibility table decides waiting, waiting for its order, skipped or needs-attention.

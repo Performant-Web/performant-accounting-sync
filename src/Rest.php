@@ -7,6 +7,7 @@
 
 namespace Performant\AccountingSync;
 
+use Performant\AccountingSync\Admin\ReconciliationTab;
 use Performant\AccountingSync\Admin\SettingsTab;
 use Performant\AccountingSync\Admin\Preview;
 use Performant\AccountingSync\Jobs\Runner;
@@ -110,6 +111,7 @@ final class Rest {
 		self::route( 'POST', '/sync-off', array( self::class, 'sync_off' ) );
 		self::route( 'POST', '/confirm', array( self::class, 'confirm' ), array( 'order' => array( 'type' => 'integer' ) ) );
 		self::route( 'GET', '/status', array( self::class, 'status' ) );
+		self::route( 'GET', '/records', array( self::class, 'records' ), array_fill_keys( array( 'status', 'change', 'from', 'to', 'tenant', 'page' ), array( 'type' => array( 'string', 'integer' ) ) ) );
 		self::route( 'POST', '/check-before-sending', array( self::class, 'check_before_sending' ) );
 	}
 
@@ -127,6 +129,36 @@ final class Rest {
 			'lists_ready'  => null !== $tenant && Lists::ready( $tenant['id'] ),
 			'sync_on'      => Settings::sync_on(),
 			'jobs'         => array( 'scan' => self::scan_progress() ),
+			'counts'       => self::period_counts(),
+		);
+	}
+
+	/**
+	 * Counts per status for the default period of the current organisation.
+	 *
+	 * @return array<string, int>
+	 */
+	private static function period_counts(): array {
+		$parsed = ReconciliationTab::parse( array() );
+		return is_array( $parsed ) ? Ledger::counts( $parsed['filters']['tenant'], $parsed['filters']['from'], $parsed['filters']['to'] ) : array();
+	}
+
+	/**
+	 * GET /records: a page of records with the same filters as the tab.
+	 *
+	 * @param WP_REST_Request $request The request.
+	 * @return array<string, mixed>|WP_Error
+	 */
+	public static function records( WP_REST_Request $request ) {
+		$parsed = ReconciliationTab::parse( $request->get_query_params() );
+		if ( $parsed instanceof WP_Error ) {
+			return $parsed;
+		}
+		$page = Ledger::page( $parsed['filters'], $parsed['page'] );
+		return array(
+			'rows'  => array_map( array( ReconciliationTab::class, 'row' ), $page['rows'] ),
+			'total' => $page['total'],
+			'page'  => $parsed['page'],
 		);
 	}
 

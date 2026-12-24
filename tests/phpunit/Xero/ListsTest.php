@@ -67,6 +67,7 @@ final class ListsTest extends WP_UnitTestCase {
 			array(
 				'name'          => 'Lab Store Ltd',
 				'base_currency' => 'CAD',
+				'short_code'    => '',
 			),
 			Lists::organisation()
 		);

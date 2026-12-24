@@ -24,6 +24,8 @@ final class Ledger {
 
 	public const DEFAULT_CAP = 100000;
 
+	public const PAGE_SIZE = 50;
+
 	/**
 	 * Columns a status write may change, with whether the value is an integer.
 	 */
@@ -435,6 +437,95 @@ final class Ledger {
 		$n   = $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM `' . Lifecycle::records_table() . "` WHERE tenant_id = %s AND status IN ('waiting','needs_mapping')", $tenant_id ) );
 		$wpdb->suppress_errors( $old );
 		return (int) $n;
+	}
+
+	/**
+	 * One query for the header: per status, the records and the unresolved changes, over every date of the tenant.
+	 *
+	 * @param string $tenant_id Xero tenant id.
+	 * @return array<string, array{n:int,changes:int}>
+	 */
+	public static function summary( string $tenant_id ): array {
+		global $wpdb;
+		$old  = $wpdb->suppress_errors( true );
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT status, COUNT(*) AS n, SUM( CASE WHEN ( status = 'created_mismatch' OR wc_change <> 'none' ) AND resolved_at IS NULL THEN 1 ELSE 0 END ) AS c FROM `" . Lifecycle::records_table() . '` WHERE tenant_id = %s GROUP BY status', $tenant_id ), ARRAY_A );
+		$wpdb->suppress_errors( $old );
+		$out = array();
+		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+			$out[ (string) $row['status'] ] = array(
+				'n'       => (int) $row['n'],
+				'changes' => (int) $row['c'],
+			);
+		}
+		return $out;
+	}
+
+	/**
+	 * Counts per status for a period of document dates (UTC MySQL strings).
+	 *
+	 * @param string $tenant_id Xero tenant id.
+	 * @param string $from      Start, inclusive.
+	 * @param string $to        End, inclusive.
+	 * @return array<string, int>
+	 */
+	public static function counts( string $tenant_id, string $from, string $to ): array {
+		global $wpdb;
+		$old  = $wpdb->suppress_errors( true );
+		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT status, COUNT(*) AS n FROM `' . Lifecycle::records_table() . '` WHERE tenant_id = %s AND doc_date BETWEEN %s AND %s GROUP BY status', $tenant_id, $from, $to ), ARRAY_A );
+		$wpdb->suppress_errors( $old );
+		$out = array();
+		foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+			$out[ (string) $row['status'] ] = (int) $row['n'];
+		}
+		return $out;
+	}
+
+	/**
+	 * A page of records, newest document first.
+	 *
+	 * @param array{tenant:string,from:string,to:string,status?:string,change?:bool} $filters from and to are UTC MySQL strings.
+	 * @param int                                                                    $page    From 1.
+	 * @return array{rows: array<int, array<string, mixed>>, total:int}
+	 */
+	public static function page( array $filters, int $page ): array {
+		global $wpdb;
+		$where = array( 'tenant_id = %s', 'doc_date BETWEEN %s AND %s' );
+		$args  = array( $filters['tenant'], $filters['from'], $filters['to'] );
+		if ( ! empty( $filters['status'] ) ) {
+			$where[] = 'status = %s';
+			$args[]  = $filters['status'];
+		}
+		if ( ! empty( $filters['change'] ) ) {
+			$where[] = "( status = 'created_mismatch' OR wc_change <> 'none' ) AND resolved_at IS NULL";
+		}
+		$clause  = implode( ' AND ', $where );
+		$table   = '`' . Lifecycle::records_table() . '`';
+		$old     = $wpdb->suppress_errors( true );
+		$counted = $args;
+		$args[]  = self::PAGE_SIZE;
+		$args[]  = ( max( 1, $page ) - 1 ) * self::PAGE_SIZE;
+		$rows    = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE {$clause} ORDER BY doc_date DESC, id DESC LIMIT %d OFFSET %d", $args ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders
+		$rows    = is_array( $rows ) ? $rows : array();
+		// A first page that is not full is everything: no count needed.
+		$total = ( 1 === max( 1, $page ) && count( $rows ) < self::PAGE_SIZE )
+			? count( $rows )
+			: (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE {$clause}", $counted ) ); // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders
+		$wpdb->suppress_errors( $old );
+		return array(
+			'rows'  => $rows,
+			'total' => $total,
+		);
+	}
+
+	/**
+	 * The tenant of the newest record, for when no organisation is connected.
+	 */
+	public static function newest_tenant(): string {
+		global $wpdb;
+		$old = $wpdb->suppress_errors( true );
+		$id  = $wpdb->get_var( 'SELECT tenant_id FROM `' . Lifecycle::records_table() . '` ORDER BY id DESC LIMIT 1' );
+		$wpdb->suppress_errors( $old );
+		return (string) $id;
 	}
 
 	/**

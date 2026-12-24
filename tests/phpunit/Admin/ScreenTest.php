@@ -43,12 +43,13 @@ final class ScreenTest extends WP_UnitTestCase {
 			grant_super_admin( $this->admin );
 		}
 		wp_set_current_user( $this->admin );
+		$_GET['tab'] = 'connection';
 	}
 
 	public function tear_down(): void {
 		XeroLab::stop();
 		Vault::forget();
-		unset( $_GET['perfacct_oauth'], $_GET['state'], $_GET['code'] );
+		unset( $_GET['perfacct_oauth'], $_GET['state'], $_GET['code'], $_GET['tab'] );
 		wp_set_current_user( 0 );
 		parent::tear_down();
 	}

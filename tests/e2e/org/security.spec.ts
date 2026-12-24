@@ -14,7 +14,7 @@ import { setPluginStatus } from '../utils/main-flow';
 const NAMESPACE = '/performant-accounting/v1';
 const ROUTES = [ '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh', '/mapping', '/scan', '/settings', '/sync-on', '/sync-off', '/confirm', '/check-before-sending' ];
 // Read-only routes: refused the same way.
-const GET_ROUTES = [ '/status', '/preview' ];
+const GET_ROUTES = [ '/status', '/preview', '/records' ];
 const REST: string[] = [ NAMESPACE, ...[ ...ROUTES, ...GET_ROUTES ].map( ( route ) => NAMESPACE + route ) ];
 const AJAX: string[] = [];
 const ADMIN_POST: string[] = [];
