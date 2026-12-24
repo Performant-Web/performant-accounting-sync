@@ -38,7 +38,7 @@ LOGS="${DEV_LOGS:-$ROOT/.check-logs}"
 PLUGIN=/var/www/html/wp-content/plugins/performant-accounting-sync-for-woocommerce
 DEBUG_LOG=/var/www/html/wp-content/debug.log
 # The spec bin/check --fast runs when admin UI files change: the main screen's spec.
-UI_SPEC=tests/e2e/connect.spec.ts
+UI_SPEC=tests/e2e/reconciliation.spec.ts
 
 MODE=fast
 BASE=origin/main

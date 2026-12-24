@@ -57,6 +57,7 @@ final class Lists {
 					'organisation' => array(
 						'name'          => (string) ( $org['Name'] ?? '' ),
 						'base_currency' => (string) ( $org['BaseCurrency'] ?? '' ),
+						'short_code'    => (string) ( $org['ShortCode'] ?? '' ),
 					),
 					'accounts'     => self::accounts_from( (array) ( $data['accounts']['Accounts'] ?? array() ) ),
 					'tax_rates'    => self::tax_rates_from( (array) ( $data['tax_rates']['TaxRates'] ?? array() ) ),
@@ -83,13 +84,14 @@ final class Lists {
 	/**
 	 * The organisation's name and base currency.
 	 *
-	 * @return array{name:string,base_currency:string}|null
+	 * @return array{name:string,base_currency:string,short_code:string}|null
 	 */
 	public static function organisation(): ?array {
 		$org = self::lists()['organisation'] ?? null;
 		return is_array( $org ) ? array(
 			'name'          => (string) ( $org['name'] ?? '' ),
 			'base_currency' => (string) ( $org['base_currency'] ?? '' ),
+			'short_code'    => (string) ( $org['short_code'] ?? '' ),
 		) : null;
 	}
 

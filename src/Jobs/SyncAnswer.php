@@ -242,7 +242,7 @@ final class SyncAnswer {
 			return 'connection';
 		}
 		$day = 'day' === $result['limit'];
-		SyncPause::pause_until( $day ? SyncPause::next_reset() : Clock::now() + (int) $result['retry_after'] );
+		SyncPause::pause_until( $day ? SyncPause::next_reset() : Clock::now() + (int) $result['retry_after'], $day ? 'day' : '' );
 		return $day ? 'day_limit' : 'rate_limited';
 	}
 

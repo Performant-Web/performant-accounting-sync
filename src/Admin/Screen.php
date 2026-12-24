@@ -122,11 +122,20 @@ final class Screen {
 			(int) $header['line'],
 			esc_html( $header['text'] )
 		);
-		$tab = in_array( self::query( 'tab' ), array( 'mapping', 'settings' ), true ) ? self::query( 'tab' ) : 'connection';
+		if ( ! empty( $header['links'] ) ) {
+			$links = array();
+			foreach ( $header['links'] as $link ) {
+				$links[] = '' !== $link['url'] ? '<a href="' . esc_url( $link['url'] ) . '">' . esc_html( $link['text'] ) . '</a>' : esc_html( $link['text'] );
+			}
+			echo '<p class="perfacct-header-links" data-perfacct-attention>' . wp_kses_post( implode( ' &middot; ', $links ) ) . '</p>';
+		}
+		$tab = in_array( self::query( 'tab' ), array( 'reconciliation', 'mapping', 'connection', 'settings' ), true ) ? self::query( 'tab' ) : 'reconciliation';
 		self::tabs( $tab );
 		self::notice();
 		echo '<div class="notice notice-error inline" data-perfacct-error hidden><p></p></div>';
-		if ( 'mapping' === $tab ) {
+		if ( 'reconciliation' === $tab ) {
+			ReconciliationTab::render();
+		} elseif ( 'mapping' === $tab ) {
 			MappingTab::render();
 		} elseif ( 'settings' === $tab ) {
 			SettingsTab::render();
@@ -143,9 +152,10 @@ final class Screen {
 	 */
 	private static function tabs( string $current ): void {
 		$tabs = array(
-			'mapping'    => __( 'Mapping and preview', 'performant-accounting-sync-for-woocommerce' ),
-			'connection' => __( 'Connection', 'performant-accounting-sync-for-woocommerce' ),
-			'settings'   => __( 'Settings', 'performant-accounting-sync-for-woocommerce' ),
+			'reconciliation' => __( 'Reconciliation', 'performant-accounting-sync-for-woocommerce' ),
+			'mapping'        => __( 'Mapping and preview', 'performant-accounting-sync-for-woocommerce' ),
+			'connection'     => __( 'Connection', 'performant-accounting-sync-for-woocommerce' ),
+			'settings'       => __( 'Settings', 'performant-accounting-sync-for-woocommerce' ),
 		);
 		echo '<nav class="nav-tab-wrapper">';
 		foreach ( $tabs as $key => $label ) {

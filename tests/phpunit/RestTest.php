@@ -27,6 +27,21 @@ final class RestTest extends WP_UnitTestCase {
 
 	private const ROUTES = array( '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh', '/mapping', '/scan', '/settings', '/check-before-sending' );
 
+	public function test_records_refuses_an_unknown_status_naming_the_field(): void {
+		$request = new WP_REST_Request( 'GET', '/performant-accounting/v1/records' );
+		$request->set_query_params( array( 'status' => 'bogus' ) );
+		$response = rest_do_request( $request );
+		$this->assertSame( 400, $response->get_status() );
+		$this->assertSame( 'status', $response->get_data()['data']['field'] );
+	}
+
+	public function test_records_answers_403_and_401(): void {
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'subscriber' ) ) );
+		$this->assertSame( 403, rest_do_request( new WP_REST_Request( 'GET', '/performant-accounting/v1/records' ) )->get_status() );
+		wp_set_current_user( 0 );
+		$this->assertSame( 401, rest_do_request( new WP_REST_Request( 'GET', '/performant-accounting/v1/records' ) )->get_status() );
+	}
+
 	/**
 	 * The administrator's id.
 	 *

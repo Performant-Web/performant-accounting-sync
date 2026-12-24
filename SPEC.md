@@ -509,7 +509,7 @@ Table `{prefix}perfacct_contacts`: `id` BIGINT UNSIGNED primary key; `tenant_id`
 | The order box | 1 query of ours | per-caller count |
 | `SyncJob` batch | 20 calls at most, no call started after 20 seconds (one call in flight may run to its 30-second time-out); 1 call per second at most | job test with the lab and a test clock |
 | `ScanJob` batch | 200 orders or 20 seconds | job test |
-| The Mapping and preview tab | 15 queries of ours or fewer (6 for the mapping, the rest for the preview and WooCommerce's load of its one order), whatever the number of orders (the scan runs in `ScanJob`) | per-caller count on the large fixture |
+| The Mapping and preview tab | 17 queries of ours or fewer (2 for the status header's lines 6 and 8, 6 for the mapping, the rest for the preview and WooCommerce's load of its one order), whatever the number of orders (the scan runs in `ScanJob`) | per-caller count on the large fixture |
 | `BackfillJob` batch | 200 documents or 20 seconds | job test |
 | Preview | 0 outbound requests; 4 queries of ours or fewer | request log; per-caller count |
 | Autoloaded options | under 50 bytes added | autoload test (STANDARDS §4.3) |
