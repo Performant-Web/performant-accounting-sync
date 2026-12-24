@@ -515,7 +515,7 @@ class WatcherTest extends BuilderCase {
 	 * @dataProvider storage
 	 * @param bool $hpos Whether HPOS is on.
 	 */
-	public function test_refund_of_a_skipped_order_is_skipped_and_handled_order_needs_manual( bool $hpos ): void {
+	public function test_refund_of_a_skipped_order_is_skipped( bool $hpos ): void {
 		$this->use_hpos( $hpos );
 		$order = $this->make( 'completed' );
 		$id    = $this->created_row( $order->get_id() );
@@ -525,10 +525,24 @@ class WatcherTest extends BuilderCase {
 		);
 		Ledger::write( $id, (int) Ledger::get( $id )['version'], $skip );
 		$refund = $this->refund( $order );
-		$this->assertSame( array( 'skipped', 'order_skipped' ), array( $this->refund_row( $refund->get_id() )['status'], $this->refund_row( $refund->get_id() )['reason'] ) );
+		$row    = $this->refund_row( $refund->get_id() );
+		$this->assertSame( array( 'skipped', 'order_skipped' ), array( $row['status'], $row['reason'] ) );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_refund_of_a_handled_order_needs_manual( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$order  = $this->make( 'completed' );
+		$id     = $this->created_row( $order->get_id() );
+		$refund = $this->refund( $order );
 		Ledger::write( $id, (int) Ledger::get( $id )['version'], array( 'status' => 'handled' ) );
-		$again = $this->refund_row( $refund->get_id() );
-		$this->assertSame( array( 'needs_manual', 'order_handled' ), array( $again['status'], $again['reason'] ) );
+		$row = $this->refund_row( $refund->get_id() );
+		$this->assertSame( array( 'needs_manual', 'order_handled' ), array( $row['status'], $row['reason'] ) );
 	}
 
 	/**
@@ -555,21 +569,162 @@ class WatcherTest extends BuilderCase {
 	 * @dataProvider storage
 	 * @param bool $hpos Whether HPOS is on.
 	 */
-	public function test_refund_deleted_and_created_twice_and_not_recording( bool $hpos ): void {
+	public function test_refund_created_twice_has_one_record( bool $hpos ): void {
 		$this->use_hpos( $hpos );
 		$order  = $this->make( 'processing' );
 		$refund = $this->refund( $order );
 		Watcher::on_refund_created( $refund->get_id() );
 		$this->assertCount( 1, array_filter( Ledger::for_order( $order->get_id() ), fn( $r ) => 'refund' === $r['doc_type'] ) );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_deleted_waiting_refund_is_skipped_as_deleted( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$order     = $this->make( 'processing' );
+		$refund    = $this->refund( $order );
 		$refund_id = $refund->get_id();
 		$refund->delete( true );
 		Watcher::on_refund_deleted( $refund_id, $order->get_id() );
 		$gone = $this->refund_row( $refund_id );
 		$this->assertSame( array( 'skipped', 'deleted' ), array( $gone['status'], $gone['reason'] ) );
+	}
 
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_refund_made_with_syncing_off_is_not_recorded( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$order = $this->make( 'processing' );
 		Settings::set_sync_on( false );
-		$second = $this->refund( $order );
-		$this->assertNull( $this->refund_row( $second->get_id() ) );
+		$this->assertNull( $this->refund_row( $this->refund( $order )->get_id() ) );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_refund_made_when_not_connected_is_not_recorded( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$order = $this->make( 'processing' );
+		Settings::update_state( array( 'tenant_id' => '' ) );
+		$this->assertNull( $this->refund_row( $this->refund( $order )->get_id() ) );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_refund_made_after_site_address_changed_is_not_recorded( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$order = $this->make( 'processing' );
+		Settings::update_state( array( 'siteurl' => 'https://old.example' ) );
+		$refund = $this->refund( $order );
+		$this->assertNull( $this->refund_row( $refund->get_id() ) );
+		$this->assertFalse( Settings::sync_on() );
+		$this->assertNotEmpty( Settings::state()['address_changed_at'] );
+	}
+
+	/**
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_order_hook_leaves_other_tenants_and_other_statuses_alone( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$order  = $this->make( 'completed' );
+		$oid    = $order->get_id();
+		$refund = $this->refund( $order );
+		$rid    = $refund->get_id();
+		$this->assertSame( 'waiting_order', $this->refund_row( $rid )['status'] );
+		// The order is created for both tenants, so a touched refund would move on to waiting.
+		global $wpdb;
+		$table = Lifecycle::records_table();
+		$wpdb->query( $wpdb->prepare( "UPDATE `{$table}` SET status = 'created' WHERE doc_type = 'order' AND order_id = %d", $oid ) );
+		$this->created_row( $oid, 't2' );
+		$this->put_refund( 't2', $rid, $oid, 'waiting_order' );
+		$others = array(
+			$this->put_refund( 't1', 9001, $oid, 'created' ),
+			$this->put_refund( 't1', 9002, $oid, 'failed' ),
+			$this->put_refund( 't1', 9003, $oid, 'needs_check' ),
+		);
+		$before = array_map( fn( $id ) => Ledger::get( $id ), array_merge( $others, array( $this->refund_row( $rid, 't2' )['id'] ) ) );
+		Ledger::order_hook( 't1', $oid );
+		$this->assertSame( 'waiting', $this->refund_row( $rid )['status'] );
+		foreach ( $before as $was ) {
+			$this->assertSame( $was, Ledger::get( (int) $was['id'] ), 'Row ' . $was['tenant_id'] . '/' . $was['status'] );
+		}
+	}
+
+	/**
+	 * Insert a refund record in a given status.
+	 *
+	 * @param string $tenant   Tenant id.
+	 * @param int    $doc_id   Refund id.
+	 * @param int    $order_id Order id.
+	 * @param string $status   Status.
+	 */
+	private function put_refund( string $tenant, int $doc_id, int $order_id, string $status ): int {
+		$res = Ledger::insert(
+			array(
+				'tenant_id'  => $tenant,
+				'doc_type'   => 'refund',
+				'doc_id'     => $doc_id,
+				'order_id'   => $order_id,
+				'doc_number' => 'R' . $doc_id,
+				'doc_date'   => '2026-01-01 00:00:00',
+				'wc_total'   => '40.6800',
+				'currency'   => 'CAD',
+				'reference'  => 'WC-R' . $doc_id,
+				'status'     => $status,
+				'reason'     => null,
+			)
+		);
+		return (int) $res['id'];
+	}
+
+	/**
+	 * A refund that moves to sending between the hook's read and its write stays sending.
+	 *
+	 * With HPOS on and off.
+	 *
+	 * @dataProvider storage
+	 * @param bool $hpos Whether HPOS is on.
+	 */
+	public function test_refund_that_starts_sending_during_the_hook_stays_sending( bool $hpos ): void {
+		$this->use_hpos( $hpos );
+		$order  = $this->make( 'completed' );
+		$refund = $this->refund( $order );
+		$rid    = (int) $this->refund_row( $refund->get_id() )['id'];
+		global $wpdb;
+		$table = Lifecycle::records_table();
+		$wpdb->query( $wpdb->prepare( "UPDATE `{$table}` SET status = 'created' WHERE doc_type = 'order' AND order_id = %d", $order->get_id() ) );
+		$version = (int) Ledger::get( $rid )['version'];
+		$fired   = false;
+		$bump    = function ( $query ) use ( &$fired, $table, $rid, $version ) {
+			if ( ! $fired && str_starts_with( $query, "UPDATE `{$table}`" ) ) {
+				$fired = true;
+				Ledger::write( $rid, $version, array( 'status' => 'sending' ) );
+			}
+			return $query;
+		};
+		add_filter( 'query', $bump );
+		Ledger::order_hook( 't1', $order->get_id() );
+		remove_filter( 'query', $bump );
+		$this->assertTrue( $fired, 'The hook tried to write.' );
+		$this->assertSame( 'sending', Ledger::get( $rid )['status'] );
 	}
 
 	/**
@@ -583,7 +738,7 @@ class WatcherTest extends BuilderCase {
 		$order  = $this->make( 'completed' );
 		$refund = $this->refund( $order );
 		$rid    = (int) $this->refund_row( $refund->get_id() )['id'];
-		Ledger::write( $rid, 0, array( 'status' => 'sending' ) );
+		Ledger::write( $rid, (int) Ledger::get( $rid )['version'], array( 'status' => 'sending' ) );
 		$order_row = $this->row( $order->get_id() );
 		Ledger::write( (int) $order_row['id'], (int) $order_row['version'], array( 'status' => 'created' ) );
 		$this->assertSame( 'sending', Ledger::get( $rid )['status'] );
@@ -591,7 +746,7 @@ class WatcherTest extends BuilderCase {
 			'status'      => 'created',
 			'resolved_at' => '2026-01-02 00:00:00',
 		);
-		Ledger::write( $rid, 1, $done );
+		Ledger::write( $rid, (int) Ledger::get( $rid )['version'], $done );
 		Settings::set_sync_on( false );
 		$refund_id = $refund->get_id();
 		$refund->delete( true );
