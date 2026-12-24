@@ -211,7 +211,7 @@ final class ScanJob {
 	 * @param array<string, mixed> $extra Paging arguments.
 	 * @return array<string, mixed>
 	 */
-	private static function query( array $extra ): array {
+	public static function query( array $extra ): array {
 		$trigger  = (string) Settings::get()['trigger_status'];
 		$statuses = 'processing' === $trigger ? array( 'processing', 'completed' ) : array( $trigger );
 		$window   = Settings::backfill_window();

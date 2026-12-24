@@ -204,4 +204,33 @@ final class SettingsTabTest extends WP_UnitTestCase {
 		$this->assertStringContainsString( '>Check before sending</button>', $html );
 		$this->assertStringContainsString( 'After restoring a database backup, press this: every document not yet in Xero is looked up there before it is sent.', $html );
 	}
+
+	public function test_the_tab_shows_the_backfill_button_and_progress_replaces_it(): void {
+		$_GET['tab'] = 'settings';
+		Settings::update_state( array( 'jobs' => null ) );
+		ob_start();
+		Screen::render();
+		$html = (string) ob_get_clean();
+		$this->assertStringContainsString( 'data-perfacct-action="POST /backfill"', $html );
+		$this->assertStringContainsString( '>Find past orders and refunds</button>', $html );
+		$this->assertStringContainsString( 'that have no record yet, for example from while the plugin was off.', $html );
+
+		Settings::update_state(
+			array(
+				'jobs' => array(
+					'backfill' => array(
+						'status' => 'running',
+						'done'   => 200,
+						'total'  => 450,
+					),
+				),
+			)
+		);
+		ob_start();
+		Screen::render();
+		$html = (string) ob_get_clean();
+		unset( $_GET['tab'] );
+		$this->assertStringNotContainsString( 'data-perfacct-action="POST /backfill"', $html );
+		$this->assertStringContainsString( 'Checked 200 of 450 documents', $html );
+	}
 }

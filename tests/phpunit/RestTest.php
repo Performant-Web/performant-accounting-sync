@@ -25,7 +25,7 @@ require_once dirname( __DIR__ ) . '/fixtures/xero/XeroLab.php';
  */
 final class RestTest extends WP_UnitTestCase {
 
-	private const ROUTES = array( '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh', '/mapping', '/scan', '/settings', '/check-before-sending' );
+	private const ROUTES = array( '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh', '/mapping', '/scan', '/settings', '/check-before-sending', '/backfill' );
 
 	public function test_records_refuses_an_unknown_status_naming_the_field(): void {
 		$request = new WP_REST_Request( 'GET', '/performant-accounting/v1/records' );
@@ -263,6 +263,23 @@ final class RestTest extends WP_UnitTestCase {
 		$this->assertSame( 'perfacct_busy', $this->code( $second ) );
 		$status = rest_do_request( new WP_REST_Request( 'GET', '/performant-accounting/v1/status' ) )->get_data();
 		$this->assertSame( 'running', $status['jobs']['scan']['status'] );
+	}
+
+	public function test_backfill_needs_recording_then_starts_once_then_is_busy(): void {
+		if ( ! function_exists( 'as_schedule_single_action' ) || ! class_exists( 'WC_Order' ) ) {
+			$this->markTestSkipped( 'WooCommerce is not active.' );
+		}
+		$this->assertSame( 'perfacct_not_connected', $this->code( $this->post( '/backfill' ) ) );
+		$this->connect_through( 'one' );
+		$this->assertSame( 409, $this->post( '/backfill' )->get_status(), 'Not switched on.' );
+		Settings::set_sync_on( true );
+		Settings::update_state( array( 'jobs' => null ) );
+		$first = $this->post( '/backfill' );
+		$this->assertSame( 200, $first->get_status() );
+		$this->assertSame( array( 'started' => true ), $first->get_data() );
+		$second = $this->post( '/backfill' );
+		$this->assertSame( 409, $second->get_status() );
+		$this->assertSame( 'perfacct_busy', $this->code( $second ) );
 	}
 
 	public function test_disconnect(): void {

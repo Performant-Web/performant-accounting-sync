@@ -9,6 +9,7 @@ namespace Performant\AccountingSync\Admin;
 
 use Performant\AccountingSync\Contacts;
 use Performant\AccountingSync\Core\Clock;
+use Performant\AccountingSync\Jobs\Runner;
 use Performant\AccountingSync\Mapping;
 use Performant\AccountingSync\Settings;
 use Performant\AccountingSync\Xero\OAuth;
@@ -33,6 +34,7 @@ final class SettingsTab {
 		echo '</tbody></table>';
 		echo '<p><button type="submit" class="button button-primary">' . esc_html__( 'Save', 'performant-accounting-sync-for-woocommerce' ) . '</button></p></form>';
 		self::check_before_sending();
+		self::backfill();
 	}
 
 	/**
@@ -43,6 +45,29 @@ final class SettingsTab {
 		echo '<p><button type="button" class="button" data-perfacct-action="POST /check-before-sending" data-perfacct-result="perfacct-check-result">' . esc_html__( 'Check before sending', 'performant-accounting-sync-for-woocommerce' ) . '</button> ';
 		echo '<span id="perfacct-check-result" role="status"></span></p>';
 		echo '<p class="description">' . esc_html__( 'After restoring a database backup, press this: every document not yet in Xero is looked up there before it is sent.', 'performant-accounting-sync-for-woocommerce' ) . '</p>';
+	}
+
+	/**
+	 * The Find past orders and refunds button, or its progress while a run is going (F4, F7).
+	 */
+	private static function backfill(): void {
+		$p = Runner::progress( 'backfill' );
+		echo '<h2>' . esc_html__( 'Past orders and refunds', 'performant-accounting-sync-for-woocommerce' ) . '</h2>';
+		if ( 'running' === ( $p['status'] ?? '' ) ) {
+			/* translators: 1: documents checked, 2: documents in all. */
+			$text = sprintf( __( 'Checked %1$d of %2$d documents', 'performant-accounting-sync-for-woocommerce' ), (int) ( $p['done'] ?? 0 ), (int) ( $p['total'] ?? 0 ) );
+			echo '<p data-perfacct-backfill-running role="status">' . esc_html( $text ) . '</p>';
+			return;
+		}
+		if ( 'done' === ( $p['status'] ?? '' ) ) {
+			/* translators: %d: number of documents. */
+			$found = sprintf( _n( 'Found %d document without a record.', 'Found %d documents without a record.', (int) ( $p['found'] ?? 0 ), 'performant-accounting-sync-for-woocommerce' ), (int) ( $p['found'] ?? 0 ) );
+			echo '<p data-perfacct-backfill-done role="status">' . esc_html( $found ) . '</p>';
+		}
+		$from = (string) wp_date( (string) get_option( 'date_format' ), (int) strtotime( Settings::backfill_window()['from'] . ' UTC' ) );
+		echo '<p><button type="button" class="button" data-perfacct-action="POST /backfill">' . esc_html__( 'Find past orders and refunds', 'performant-accounting-sync-for-woocommerce' ) . '</button></p>';
+		/* translators: %s: a date. */
+		echo '<p class="description">' . esc_html( sprintf( __( 'Looks for orders and refunds since %s that have no record yet, for example from while the plugin was off.', 'performant-accounting-sync-for-woocommerce' ), $from ) ) . '</p>';
 	}
 
 	/**

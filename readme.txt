@@ -30,9 +30,14 @@ Xero's [terms of use](https://www.xero.com/legal/terms/) and [privacy notice](ht
 
 Press Check before sending on the Settings tab.
 
+= What happens to orders while the plugin is off? =
+
+Orders and refunds made while the plugin was deactivated or syncing was off are found by Find past orders and refunds on the Settings tab, after you switch syncing on again. It looks back at most 30 days.
+
 == Changelog ==
 
 = 0.1.0 =
+* In development. Find past orders and refunds (Settings tab, REST `POST /backfill`): orders and refunds in the last 30 days (or since the start date) that have no record get one, in batches of 200; it also runs when syncing is switched on again after the site address changed.
 * In development. The Accounting box on the order screen (HPOS and posts storage): the order's and its refunds' status, Xero numbers as links and the fix for each.
 * In development. Reconciliation row actions: Retry, Look again, Send anyway, Mark handled, Mark resolved and a Preview link (the row changes in place from the route's answer, no reload); REST `POST /records/<id>/retry`, `look-again`, `send-anyway`, `handled` and `resolve`.
 * In development. The Reconciliation tab (the first tab): counts per status for a period, a filtered list of records with Xero's own message, and the status header's lines for the daily limit, a full ledger, records that need attention, and sending; REST `GET /records`.
