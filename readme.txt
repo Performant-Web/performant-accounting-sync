@@ -34,9 +34,14 @@ Press Check before sending on the Settings tab.
 
 Orders and refunds made while the plugin was deactivated or syncing was off are found by Find past orders and refunds on the Settings tab, after you switch syncing on again. It looks back at most 30 days.
 
+= Can I use WP-CLI? =
+
+Yes: `wp performant-accounting status`, `list [--status=<status>] [--format=table|json|csv]`, `preview <order-id>`, `run [--limit=<n>]` and `retry <record-id>`. Exit 0 is success, 1 means nothing was sent (not connected, syncing off, a run in progress), 2 means a mistake in the command.
+
 == Changelog ==
 
 = 0.1.0 =
+* In development. WP-CLI: `wp performant-accounting status`, `list`, `preview <order-id>`, `run` and `retry <record-id>`, with exit codes 0, 1 and 2.
 * In development. A contact per customer (Settings tab, off by default): on a customer's first order the billing name or company, email and billing address become a Xero contact, found by email first; the site keeps only a hash of the email and the contact id. At 100,000 customers, or with no billing email, an order uses the shared contact.
 * In development. Remove old records (Settings tab, REST `POST /records/cleanup`): deletes, after a confirmation that gives the count, records of documents more than 13 months old that are in Xero, skipped or handled, and moves the start date forward so they can't be recorded again.
 * In development. Privacy: Tools → Export and Erase Personal Data include the Xero contacts linked to a customer's email (erasing removes the link on this site, never anything in Xero), and the privacy-policy guide has suggested text on what goes to Xero.
