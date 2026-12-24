@@ -307,9 +307,9 @@ final class ReconciliationTab {
 		);
 		$links = paginate_links(
 			array(
-				'base'     => add_query_arg( array_filter( $args, static fn( $v ) => '' !== $v ) + array( 'page' => Screen::SLUG ), admin_url( 'admin.php?tab=reconciliation' ) ) . '%_%',
-				'format'   => '&paged=%#%',
-				'current'  => $parsed['page'],
+				'base'    => add_query_arg( array_filter( $args, static fn( $v ) => '' !== $v ) + array( 'page' => Screen::SLUG ), admin_url( 'admin.php?tab=reconciliation' ) ) . '%_%',
+				'format'  => '&paged=%#%',
+				'current' => $parsed['page'],
 				'total'   => $pages,
 			)
 		);
