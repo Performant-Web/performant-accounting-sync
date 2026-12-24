@@ -138,7 +138,8 @@ class EligibilityRefundTest extends BuilderCase {
 		$order  = $this->order_1001();
 		$refund = $this->mug_refund( $order );
 		$this->record( $order, 'created' );
-		Settings::update( array( 'start_date' => gmdate( 'Y-m-d', time() + 3 * DAY_IN_SECONDS ) ) );
+		// A fixed far-future date: the refund is dated now, so it stays before the start date.
+		Settings::update( array( 'start_date' => '2999-01-01' ) );
 		$this->assertSame( array( 'skipped', 'before_start' ), $this->decide( $refund ) );
 	}
 
@@ -228,7 +229,8 @@ class EligibilityRefundTest extends BuilderCase {
 		$this->record( $order, 'created' );
 		$answer = Eligibility::refund( $refund->get_id(), self::TENANT );
 		$this->assertSame( 'needs_mapping', $answer['status'] );
-		$this->assertNotSame( array(), $answer['missing'] );
+		// Rate 9 has no tax_map entry, so the one missing entry is the tax set CreditNoteBuilder passes on.
+		$this->assertSame( array( 'tax:9' ), $answer['missing'] );
 	}
 
 	public function test_row_8_total_differs(): void {
