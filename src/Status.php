@@ -313,6 +313,153 @@ final class Status {
 	}
 
 	/**
+	 * The Copy diagnostics text (SPEC F7, CORE C8): one `Label: value` line each, from an allow-list of fields.
+	 * No secret, token, tenant id, client id, reference, contact data, organisation name or Xero text.
+	 */
+	public static function diagnostics(): string {
+		$out = array();
+		foreach ( self::diagnostic_fields() as $label => $value ) {
+			$out[] = $label . ': ' . $value;
+		}
+		$lines = self::log_lines();
+		$out[] = 'Last 20 log lines: ' . ( $lines ? '' : 'none' );
+		return implode( "\n", array_merge( $out, $lines ) );
+	}
+
+	/**
+	 * Adds the plugin's section to Site Health → Info (filter debug_information).
+	 *
+	 * @param array<string, mixed> $info Core's sections.
+	 * @return array<string, mixed>
+	 */
+	public static function site_health( array $info ): array {
+		$fields = array();
+		foreach ( self::diagnostic_fields() as $label => $value ) {
+			$fields[ str_replace( ' ', '_', strtolower( $label ) ) ] = array(
+				'label' => $label,
+				'value' => $value,
+			);
+		}
+		$lines                       = self::log_lines();
+		$fields['last_20_log_lines'] = array(
+			'label' => 'Last 20 log lines',
+			'value' => $lines ? implode( "\n", $lines ) : 'none',
+		);
+
+		$info['performant-accounting-sync'] = array(
+			'label'  => __( 'Accounting Sync', 'performant-accounting-sync-for-woocommerce' ),
+			'fields' => $fields,
+		);
+		return $info;
+	}
+
+	/**
+	 * The label and value of each diagnostics line, in order.
+	 *
+	 * @return array<string, string>
+	 */
+	private static function diagnostic_fields(): array {
+		global $wp_version, $wpdb;
+		$yes    = static fn( bool $b ): string => $b ? 'yes' : 'no';
+		$tenant = OAuth::tenant();
+		$hpos   = class_exists( \Automattic\WooCommerce\Utilities\OrderUtil::class ) && \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled();
+		$org    = null === $tenant ? null : Lists::organisation();
+		$home   = wp_parse_url( home_url() );
+		return array(
+			'Plugin version'      => PERFACCT_VERSION,
+			'WooCommerce version' => defined( 'WC_VERSION' ) ? WC_VERSION : 'not active',
+			'HPOS'                => $hpos ? 'on' : 'off',
+			'WordPress'           => (string) $wp_version,
+			'PHP'                 => PHP_VERSION,
+			'Database'            => (string) $wpdb->db_version(),
+			'Web server'          => isset( $_SERVER['SERVER_SOFTWARE'] ) ? sanitize_text_field( wp_unslash( (string) $_SERVER['SERVER_SOFTWARE'] ) ) : 'unknown',
+			'Home URL'            => ( $home['scheme'] ?? '' ) . '://' . ( $home['host'] ?? '' ),
+			'Connected'           => $yes( null !== $tenant ),
+			'Base currency'       => ! empty( $org['base_currency'] ) ? $org['base_currency'] : 'unknown',
+			'Mapping complete'    => $yes( null !== $tenant && self::mapping_complete() ),
+			'Switched on'         => $yes( Settings::sync_on() ),
+			'Confirmed'           => $yes( Mapping::confirmed() ),
+			'Records'             => self::record_counts( $tenant ),
+			'Active plugins'      => self::active_plugins(),
+			'Theme'               => wp_get_theme()->get( 'Name' ) . ' ' . wp_get_theme()->get( 'Version' ),
+		);
+	}
+
+	/**
+	 * Are the accounts and the rate of every scanned tax set mapped and still in Xero's lists?
+	 */
+	private static function mapping_complete(): bool {
+		$settings = Settings::get();
+		$sets     = Settings::cache()['tax_sets'] ?? array();
+		if ( ! Lists::has_account( (string) $settings['account_sales'] ) || ! Lists::has_tax_rate( Mapping::rate_for( '' ) ) ) {
+			return false;
+		}
+		foreach ( array( 'account_shipping', 'account_fees' ) as $key ) {
+			if ( '' !== (string) $settings[ $key ] && ! Lists::has_account( (string) $settings[ $key ] ) ) {
+				return false;
+			}
+		}
+		foreach ( is_array( $sets ) ? array_keys( $sets ) : array() as $set ) {
+			if ( '' !== (string) $set && ! Lists::has_tax_rate( Mapping::rate_for( (string) $set ) ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * One `status: count` per status, in F4's order, for the current tenant.
+	 *
+	 * @param array{id:string,name:string}|null $tenant The connected organisation.
+	 */
+	private static function record_counts( ?array $tenant ): string {
+		global $wpdb;
+		$table = Lifecycle::records_table();
+		if ( $table !== $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			return 'table missing';
+		}
+		$summary = null === $tenant ? array() : Ledger::summary( $tenant['id'] );
+		$parts   = array();
+		foreach ( array_keys( Admin\RecordView::labels() ) as $status ) {
+			$parts[] = $status . ': ' . ( $summary[ $status ]['n'] ?? 0 );
+		}
+		return implode( ', ', $parts );
+	}
+
+	/**
+	 * Names and versions only.
+	 */
+	private static function active_plugins(): string {
+		$names = array();
+		foreach ( (array) get_option( 'active_plugins', array() ) as $file ) {
+			$data    = get_file_data(
+				WP_PLUGIN_DIR . '/' . $file,
+				array(
+					'n' => 'Plugin Name',
+					'v' => 'Version',
+				)
+			);
+			$names[] = trim( $data['n'] . ' ' . $data['v'] );
+		}
+		return implode( ', ', $names );
+	}
+
+	/**
+	 * The newest 20 event-log lines, reduced to host, path without query, status and time.
+	 *
+	 * @return string[]
+	 */
+	private static function log_lines(): array {
+		$out = array();
+		foreach ( Core\Events::lines( 20 ) as $line ) {
+			$ctx   = is_array( $line['context'] ?? null ) ? $line['context'] : array();
+			$path  = (string) wp_parse_url( (string) ( $ctx['path'] ?? '' ), PHP_URL_PATH );
+			$out[] = sprintf( '%s %s %s %s', (string) ( $line['time'] ?? '' ), (string) ( $ctx['host'] ?? '-' ), '' === $path ? '-' : $path, (string) ( $ctx['status'] ?? '-' ) );
+		}
+		return $out;
+	}
+
+	/**
 	 * One line.
 	 *
 	 * @param int    $line   F5's number.
