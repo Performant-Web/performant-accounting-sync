@@ -38,6 +38,7 @@ final class MappingTab {
 		self::accounts();
 		self::tax_sets();
 		echo '<p><button type="submit" class="button button-primary">' . esc_html__( 'Save', 'performant-accounting-sync-for-woocommerce' ) . '</button></p></form>';
+		PreviewTab::render();
 	}
 
 	/**

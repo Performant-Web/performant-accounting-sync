@@ -85,5 +85,25 @@ test.describe( 'Mapping and preview tab', () => {
 		await expect( page.getByLabel( 'Fee lines' ) ).toHaveValue( '400' );
 		await expect( page.getByLabel( /E2E HST/ ) ).toHaveValue( 'OUTPUT' );
 		await expect( page.getByLabel( /^Lines with no tax/ ) ).toHaveValue( 'NONE' );
+
+		// The preview of the newest completed order: no outbound request, then switch on and confirm.
+		const logged = () => testsCli( 'cat wp-content/perfacct-lab-requests.jsonl 2>/dev/null | wc -l' ).trim();
+		const before = logged();
+		// The newest completed order may belong to another spec: preview ours by its ID.
+		const made = JSON.parse( wpCli( 'option get perfacct_e2e_orders --format=json' ) ) as { orders: number[] };
+		await page.goto( `${ TAB }&perfacct_order=${ made.orders[ 0 ] }` );
+		await expect( page.locator( '[data-perfacct-preview]' ) ).toBeVisible();
+		await expect( page.getByText( 'Would be:' ) ).toBeVisible();
+		await expect( page.locator( '[data-perfacct-ready]' ) ).toBeAttached();
+		expect( logged() ).toBe( before );
+
+		await page.getByRole( 'button', { name: 'Switch syncing on' } ).click();
+		await expect( page.getByRole( 'button', { name: 'Switch syncing off' } ) ).toBeVisible();
+		// Switching on reloads the tab: wait for its buttons to work before the next click.
+		await expect( page.locator( '[data-perfacct-ready]' ) ).toBeAttached();
+		await page.getByRole( 'button', { name: 'Looks right, confirm' } ).click();
+		await expect( page.getByText( 'Confirmed. Sending is allowed while syncing is on.' ) ).toBeVisible();
+		await page.reload();
+		await expect( page.getByText( 'Confirmed. Sending is allowed while syncing is on.' ) ).toBeVisible();
 	} );
 } );
