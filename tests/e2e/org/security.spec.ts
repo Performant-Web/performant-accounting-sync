@@ -13,7 +13,7 @@ import { setPluginStatus } from '../utils/main-flow';
 // an action (`nonce_for`).
 const NAMESPACE = '/performant-accounting/v1';
 const RECORD_ACTIONS = [ 'retry', 'look-again', 'send-anyway', 'handled', 'resolve', 'create-again' ];
-const ROUTES = [ '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh', '/mapping', '/scan', '/settings', '/sync-on', '/sync-off', '/confirm', '/check-before-sending', '/backfill', '/records/check', ...RECORD_ACTIONS.map( ( action ) => `/records/1/${ action }` ) ];
+const ROUTES = [ '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh', '/mapping', '/scan', '/settings', '/sync-on', '/sync-off', '/confirm', '/check-before-sending', '/backfill', '/records/cleanup', '/records/check', ...RECORD_ACTIONS.map( ( action ) => `/records/1/${ action }` ) ];
 // Read-only routes: refused the same way.
 const GET_ROUTES = [ '/status', '/preview', '/records' ];
 const REST: string[] = [ NAMESPACE, ...[ ...ROUTES, ...GET_ROUTES ].map( ( route ) => NAMESPACE + route.replace( /^\/records\/1\/(.*)$/, '/records/(?P<id>\\d+)/$1' ) ) ];

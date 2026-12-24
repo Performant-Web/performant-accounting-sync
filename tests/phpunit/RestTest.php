@@ -25,7 +25,7 @@ require_once dirname( __DIR__ ) . '/fixtures/xero/XeroLab.php';
  */
 final class RestTest extends WP_UnitTestCase {
 
-	private const ROUTES = array( '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh', '/mapping', '/scan', '/settings', '/check-before-sending', '/backfill' );
+	private const ROUTES = array( '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh', '/mapping', '/scan', '/settings', '/check-before-sending', '/backfill', '/records/cleanup' );
 
 	public function test_records_refuses_an_unknown_status_naming_the_field(): void {
 		$request = new WP_REST_Request( 'GET', '/performant-accounting/v1/records' );

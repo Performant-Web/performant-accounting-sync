@@ -233,4 +233,36 @@ final class SettingsTabTest extends WP_UnitTestCase {
 		$this->assertStringNotContainsString( 'data-perfacct-action="POST /backfill"', $html );
 		$this->assertStringContainsString( 'Checked 200 of 450 documents', $html );
 	}
+
+	public function test_remove_old_records_shows_the_count_or_the_no_records_text(): void {
+		global $wpdb;
+		Clock::set_offset( (int) strtotime( '2026-12-24 12:00:00 UTC' ) - time() );
+		$tenant = \Performant\AccountingSync\Xero\OAuth::tenant();
+		ob_start();
+		\Performant\AccountingSync\Admin\SettingsTab::render();
+		$html = (string) ob_get_clean();
+		$this->assertStringContainsString( 'No records are old enough to remove.', $html );
+		$this->assertStringNotContainsString( '/records/cleanup', $html );
+		if ( null === $tenant ) {
+			return;
+		}
+		\Performant\AccountingSync\Ledger::insert(
+			array(
+				'tenant_id'  => $tenant['id'],
+				'doc_type'   => 'order',
+				'doc_id'     => 9,
+				'order_id'   => 9,
+				'doc_number' => '9',
+				'doc_date'   => '2025-01-01 00:00:00',
+				'wc_total'   => '1.00',
+				'currency'   => 'GBP',
+				'reference'  => 'WC-9',
+				'status'     => 'created',
+			)
+		);
+		ob_start();
+		\Performant\AccountingSync\Admin\SettingsTab::render();
+		$html = (string) ob_get_clean();
+		$this->assertStringContainsString( 'data-perfacct-confirm="Remove 1 record dated before', $html );
+	}
 }
