@@ -15,6 +15,7 @@ use Performant\AccountingSync\Mapping;
 use Performant\AccountingSync\Settings;
 use Performant\AccountingSync\Status;
 use Performant\AccountingSync\Tests\Builder\BuilderCase;
+use Performant\AccountingSync\Tests\Support\QueryCount;
 use Performant\AccountingSync\Vault;
 use WP_REST_Request;
 use WP_REST_Response;
@@ -187,6 +188,14 @@ final class PreviewTest extends BuilderCase {
 		$this->page();
 		remove_filter( 'pre_http_request', $filter );
 		$this->assertSame( 0, $calls );
+	}
+
+	public function test_the_preview_makes_at_most_4_queries_of_ours(): void {
+		$order = $this->mug_order();
+		QueryCount::start();
+		$this->call( 'GET', '/preview', array( 'order' => $order->get_id() ) );
+		$ours = QueryCount::ours();
+		$this->assertLessThanOrEqual( 4, count( $ours ), implode( "\n", array_column( $ours, 0 ) ) );
 	}
 
 	public function test_an_unmapped_tax_set_names_the_mapping_and_blocks_confirm(): void {

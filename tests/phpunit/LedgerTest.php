@@ -304,4 +304,28 @@ class LedgerTest extends WP_UnitTestCase {
 		$this->assertSame( array(), $past['rows'] );
 		$this->assertSame( 51, $past['total'] );
 	}
+
+	private function shaped( int $doc_id, string $status, string $date, string $tenant = 'tenant-1' ): array {
+		return array_merge(
+			$this->row( $doc_id ),
+			array(
+				'status'    => $status,
+				'doc_date'  => $date,
+				'tenant_id' => $tenant,
+			)
+		);
+	}
+
+	public function test_preview_queries_see_only_their_own_tenant(): void {
+		$first_id = Ledger::insert( $this->shaped( 4001, 'needs_mapping', '2026-01-01 00:00:00' ) )['id'];
+		Ledger::insert( $this->shaped( 4002, 'waiting', '2026-01-01 00:00:00' ) );
+		Ledger::insert( $this->shaped( 4003, 'waiting', '2026-01-05 00:00:00' ) );
+		Ledger::insert( $this->shaped( 4004, 'waiting', '2025-01-01 00:00:00', 'tenant-2' ) );
+
+		$this->assertSame( 3, Ledger::count_waiting( 'tenant-1' ) );
+		$this->assertSame( 1, Ledger::count_waiting( 'tenant-2' ) );
+		$this->assertSame( 4001, Ledger::oldest_to_preview( 'tenant-1' ) );
+		$this->assertSame( 4004, Ledger::oldest_to_preview( 'tenant-2' ) );
+		$this->assertSame( 4001, (int) Ledger::get( $first_id )['doc_id'] );
+	}
 }
