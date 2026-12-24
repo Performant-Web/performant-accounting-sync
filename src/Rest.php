@@ -179,7 +179,7 @@ final class Rest {
 	 */
 	public static function record_action( WP_REST_Request $request, string $action ) {
 		$id     = (int) $request['id'];
-		$result = Ledger::act( $id, (int) $request->get_param( 'version' ), $action, get_current_user_id() );
+		$result = OwnerActions::act( $id, (int) $request->get_param( 'version' ), $action, get_current_user_id() );
 		$notice = null;
 		if ( $result instanceof WP_Error ) {
 			if ( 'perfacct_unanswered' !== $result->get_error_code() ) {
@@ -188,7 +188,11 @@ final class Rest {
 			$notice = $result->get_error_message();
 		}
 		$row    = Ledger::get( $id );
-		$answer = array( 'record' => $row ? ReconciliationTab::row( $row ) : null );
+		$answer = array(
+			'record' => $row ? ReconciliationTab::row( $row ) : null,
+			'html'   => $row ? ReconciliationTab::row_html( $row ) : '',
+			'header' => Status::header( Lifecycle::ensure() ),
+		);
 		return null === $notice ? $answer : $answer + array( 'notice' => $notice );
 	}
 

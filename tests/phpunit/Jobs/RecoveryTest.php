@@ -333,6 +333,102 @@ final class RecoveryTest extends WP_UnitTestCase {
 		$this->assertSame( 0, Ledger::summary( XeroLab::TENANT_ONE )['created_mismatch']['changes'] );
 	}
 
+	/**
+	 * Every route against every status it does not apply to (SPEC F5 row actions).
+	 *
+	 * @return array<string, array{string, string}>
+	 */
+	public static function wrong_statuses(): array {
+		$all     = array( 'waiting', 'waiting_order', 'sending', 'failed', 'needs_manual', 'needs_check', 'needs_mapping', 'created', 'created_mismatch', 'found_existing', 'handled', 'skipped' );
+		$allowed = array(
+			'retry'       => array( 'failed' ),
+			'look-again'  => array( 'needs_check' ),
+			'send-anyway' => array( 'needs_check' ),
+			'handled'     => array( 'failed', 'needs_manual', 'needs_check', 'needs_mapping', 'waiting_order' ),
+			'resolve'     => array( 'created_mismatch', 'created', 'found_existing' ),
+		);
+		$cases   = array();
+		foreach ( $allowed as $action => $statuses ) {
+			foreach ( array_diff( $all, $statuses ) as $status ) {
+				$cases[ "$action on $status" ] = array( $action, $status );
+			}
+		}
+		return $cases;
+	}
+
+	/**
+	 * A route refuses a status it does not apply to, and changes nothing.
+	 *
+	 * @dataProvider wrong_statuses
+	 *
+	 * @param string $action The route.
+	 * @param string $status The record's status.
+	 */
+	public function test_each_route_refuses_the_statuses_it_does_not_apply_to( string $action, string $status ): void {
+		list( $id ) = $this->waiting();
+		$this->park( $id, $status );
+		$version  = (int) Ledger::get( $id )['version'];
+		$response = $this->act( $id, $action );
+		$this->assertSame( 409, $response->get_status() );
+		$this->assertSame( 'perfacct_wrong_status', $response->get_data()['code'] );
+		$this->assertSame( $status, $this->status( $id ) );
+		$this->assertSame( $version, (int) Ledger::get( $id )['version'] );
+	}
+
+	public function test_look_again_with_two_entries_stays_needs_check_with_the_new_message(): void {
+		list( $id, $order ) = $this->waiting();
+		$this->park( $id, 'needs_check' );
+		XeroLab::seed_invoice( Ledger::get( $id )['reference'], '51.98', 'AUTHORISED' );
+		XeroLab::seed_invoice( Ledger::get( $id )['reference'], '51.98', 'DRAFT' );
+		$this->assertSame( 200, $this->act( $id, 'look-again' )->get_status() );
+		$row = Ledger::get( $id );
+		$this->assertSame( 'needs_check', $row['status'] );
+		$this->assertSame( 'Xero has 2 entries starting with WC-' . $order->get_order_number() . '; check them', $row['message'] );
+		$this->assertCount( 0, $this->invoice_posts() );
+	}
+
+	public function test_look_again_with_an_untrusted_label_match_stays_needs_check(): void {
+		global $wpdb;
+		list( $id, $order ) = $this->old_order();
+		$this->park( $id, 'needs_check' );
+		$wpdb->update( Lifecycle::records_table(), array( 'lookup_first' => 1 ), array( 'id' => $id ) );
+		XeroLab::seed_invoice( 'WC-' . $order->get_order_number() . ' [9f8e7d6c-o555]', '51.98', 'AUTHORISED' );
+		$this->assertSame( 200, $this->act( $id, 'look-again' )->get_status() );
+		$row = Ledger::get( $id );
+		$this->assertSame( 'needs_check', $row['status'] );
+		$this->assertStringStartsWith( 'Xero has ', (string) $row['message'] );
+		$this->assertCount( 0, $this->invoice_posts() );
+	}
+
+	public function test_look_again_finding_a_different_total_is_created_mismatch(): void {
+		list( $id ) = $this->waiting();
+		$this->park( $id, 'needs_check' );
+		XeroLab::seed_invoice( Ledger::get( $id )['reference'], '10.00' );
+		$this->assertSame( 200, $this->act( $id, 'look-again' )->get_status() );
+		$this->assertSame( 'created_mismatch', $this->status( $id ) );
+	}
+
+	public function test_mark_resolved_on_a_record_with_a_change(): void {
+		global $wpdb;
+		list( $id ) = $this->waiting();
+		$this->park( $id, 'created' );
+		$this->assertSame( 'perfacct_wrong_status', $this->act( $id, 'resolve' )->get_data()['code'] );
+		$wpdb->update( Lifecycle::records_table(), array( 'wc_change' => 'total' ), array( 'id' => $id ) );
+		$this->assertSame( 200, $this->act( $id, 'resolve' )->get_status() );
+		$row = Ledger::get( $id );
+		$this->assertSame( 'created', $row['status'] );
+		$this->assertNotEmpty( $row['resolved_at'] );
+	}
+
+	public function test_an_action_answers_with_the_row_and_the_header(): void {
+		list( $id ) = $this->waiting();
+		$this->park( $id, 'failed' );
+		$data = $this->act( $id, 'retry' )->get_data();
+		$this->assertSame( 'waiting', $data['record']['status'] );
+		$this->assertStringContainsString( 'data-perfacct-record="' . $id . '"', $data['html'] );
+		$this->assertArrayHasKey( 'text', $data['header'] );
+	}
+
 	public function test_crash_after_sending_is_looked_up_then_sent_once(): void {
 		list( $id, $order ) = $this->waiting();
 		XeroLab::ignore_idempotency( true );

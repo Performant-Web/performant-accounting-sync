@@ -38,11 +38,11 @@ test.describe( 'Reconciliation tab', () => {
 		await expect( page.locator( '[data-perfacct-record]' ) ).toHaveCount( 1 );
 		await expect( page.locator( '[data-perfacct-record]' ) ).toContainText( "Account code '999' is not a valid code" );
 
-		// Retry puts the failed row back to waiting (F5 row actions).
+		// Retry puts the failed row back to waiting, in place, without the page navigating (F5 row actions).
+		let navigations = 0;
+		page.on( 'framenavigated', () => navigations++ );
 		await page.locator( '[data-perfacct-record] button', { hasText: 'Retry' } ).click();
-		// The tab is filtered to failed, so the row leaves it when the page reloads.
-		await expect( page.locator( '[data-perfacct-record]' ) ).toHaveCount( 0 );
-		await page.goto( OUR_SCREEN );
 		await expect( page.locator( '[data-perfacct-record]', { hasText: '900002' } ) ).toContainText( 'Waiting' );
+		expect( navigations ).toBe( 0 );
 	} );
 } );
