@@ -13,6 +13,7 @@ use Performant\AccountingSync\Jobs\Runner;
 use Performant\AccountingSync\Jobs\ScanJob;
 use Performant\AccountingSync\Lifecycle;
 use Performant\AccountingSync\Settings;
+use Performant\AccountingSync\Tests\Support\QueryCount;
 use Performant\AccountingSync\Vault;
 use Performant\AccountingSync\Xero\OAuth;
 use WP_UnitTestCase;
@@ -166,11 +167,7 @@ final class MappingTabTest extends WP_UnitTestCase {
 		$this->assertFalse( Runner::pending( ScanJob::HOOK ) );
 	}
 
-	public function test_the_tab_makes_at_most_17_queries_of_ours_with_1000_orders(): void {
-		global $wpdb;
-		if ( ! defined( 'SAVEQUERIES' ) ) {
-			define( 'SAVEQUERIES', true ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedConstantFound -- WordPress's own switch.
-		}
+	public function test_the_tab_makes_at_most_12_queries_of_ours_with_1000_orders(): void {
 		$this->connect();
 		$ids = array();
 		for ( $i = 0; $i < 1000; $i++ ) {
@@ -180,11 +177,9 @@ final class MappingTabTest extends WP_UnitTestCase {
 		}
 		$this->assertCount( 1000, $ids );
 		$this->fresh_scan( array( '4' => $this->entry( array( 4 => 'HST' ), 1000 ) ) );
-		wp_cache_flush();
-		wp_load_alloptions(); // WordPress loads these before any of our code runs.
-		$wpdb->queries = array();
+		QueryCount::start();
 		$this->page();
-		$ours = array_filter( (array) $wpdb->queries, static fn( $query ) => str_contains( (string) ( $query[2] ?? '' ), 'Performant\\AccountingSync\\' ) );
-		$this->assertLessThanOrEqual( 17, count( $ours ), implode( "\n", array_column( $ours, 0 ) ) );
+		$ours = QueryCount::ours();
+		$this->assertLessThanOrEqual( 12, count( $ours ), implode( "\n", array_column( $ours, 0 ) ) );
 	}
 }
