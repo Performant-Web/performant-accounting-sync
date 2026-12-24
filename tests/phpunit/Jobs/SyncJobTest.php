@@ -644,6 +644,7 @@ final class SyncJobTest extends WP_UnitTestCase {
 		$state = Settings::state();
 		$this->assertSame( get_option( 'siteurl' ), $state['siteurl'] );
 		$this->assertEmpty( $state['address_changed_at'] ?? null );
+		$this->assertSame( 'running', Runner::progress( 'backfill' )['status'], 'Find past orders and refunds starts (F4 line 354).' );
 	}
 
 	public function test_a_restored_database_sends_nothing_twice_after_check_before_sending(): void {

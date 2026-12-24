@@ -12,6 +12,7 @@ use Performant\AccountingSync\Admin\SettingsTab;
 use Performant\AccountingSync\Admin\Preview;
 use Performant\AccountingSync\Jobs\Runner;
 use Performant\AccountingSync\Jobs\ReevaluateJob;
+use Performant\AccountingSync\Jobs\BackfillJob;
 use Performant\AccountingSync\Jobs\ScanJob;
 use Performant\AccountingSync\Jobs\SyncJob;
 use Performant\AccountingSync\Xero\Lists;
@@ -121,6 +122,7 @@ final class Rest {
 			);
 		}
 		self::route( 'POST', '/check-before-sending', array( self::class, 'check_before_sending' ) );
+		self::route( 'POST', '/backfill', array( self::class, 'backfill' ) );
 	}
 
 	/**
@@ -302,7 +304,9 @@ final class Rest {
 			return self::error( 'perfacct_mapping_incomplete', __( 'Choose the sales account and the rate for lines with no tax first.', 'performant-accounting-sync-for-woocommerce' ), 409 );
 		}
 		Settings::set_sync_on( true );
-		self::after_address_change( $ready['id'] );
+		if ( self::after_address_change( $ready['id'] ) ) {
+			BackfillJob::start();
+		}
 		SyncJob::kick();
 		if ( '' === (string) $settings['start_date'] ) {
 			$settings = Settings::update( array( 'start_date' => wp_date( 'Y-m-d' ) ) );
@@ -360,11 +364,12 @@ final class Rest {
 	 * before it is sent (F4 A copied or restored site). Line 3 clears.
 	 *
 	 * @param string $tenant_id Organisation id.
+	 * @return bool Whether line 3 was showing, so the caller finds past orders too.
 	 */
-	private static function after_address_change( string $tenant_id ): void {
+	private static function after_address_change( string $tenant_id ): bool {
 		$state = Settings::state();
 		if ( empty( $state['address_changed_at'] ) && get_option( 'siteurl' ) === ( $state['siteurl'] ?? null ) ) {
-			return;
+			return false;
 		}
 		Settings::update_state(
 			array(
@@ -373,6 +378,7 @@ final class Rest {
 			)
 		);
 		Ledger::flag_lookup_first( $tenant_id );
+		return true;
 	}
 
 	/**
@@ -426,6 +432,21 @@ final class Rest {
 		}
 		if ( ! ScanJob::start() ) {
 			return self::error( 'perfacct_busy', __( 'A scan is already running.', 'performant-accounting-sync-for-woocommerce' ), 409 );
+		}
+		return array( 'started' => true );
+	}
+
+	/**
+	 * POST /backfill: find past orders and refunds that have no record (F4).
+	 *
+	 * @return array{started:bool}|WP_Error
+	 */
+	public static function backfill() {
+		if ( null === Watcher::recording_tenant() ) {
+			return self::error( 'perfacct_not_connected', __( 'Connect to Xero and switch syncing on first.', 'performant-accounting-sync-for-woocommerce' ), 409 );
+		}
+		if ( ! BackfillJob::start() ) {
+			return self::error( 'perfacct_busy', __( 'Finding past orders is already running.', 'performant-accounting-sync-for-woocommerce' ), 409 );
 		}
 		return array( 'started' => true );
 	}

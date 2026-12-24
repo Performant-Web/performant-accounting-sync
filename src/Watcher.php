@@ -175,8 +175,20 @@ final class Watcher {
 		if ( $order instanceof \WC_Order && ! Ledger::find( $tenant, 'order', $order->get_id() ) && self::recordable( $order ) ) {
 			self::insert( $tenant, $order );
 		}
+		self::record_refund( $tenant, $refund );
+	}
+
+	/**
+	 * Insert the refund's record unless it has one.
+	 *
+	 * @param string           $tenant Tenant id.
+	 * @param \WC_Order_Refund $refund Refund.
+	 * @return bool Whether a record was inserted.
+	 */
+	private static function record_refund( string $tenant, \WC_Order_Refund $refund ): bool {
+		$refund_id = $refund->get_id();
 		if ( Ledger::find( $tenant, 'refund', $refund_id ) ) {
-			return;
+			return false;
 		}
 		$answer = Eligibility::refund( $refund_id, $tenant );
 		$result = Ledger::insert(
@@ -194,9 +206,55 @@ final class Watcher {
 				'reason'     => $answer['reason'],
 			)
 		);
-		if ( is_array( $result ) && $result['inserted'] && 'waiting' === $answer['status'] ) {
+		$added  = is_array( $result ) && $result['inserted'];
+		if ( $added && 'waiting' === $answer['status'] ) {
 			Runner::schedule( Runner::SYNC_HOOK, 60 );
 		}
+		return $added;
+	}
+
+	/**
+	 * The tenant while recording is active, for the backfill job; null otherwise.
+	 */
+	public static function recording_tenant(): ?string {
+		return self::active_tenant();
+	}
+
+	/**
+	 * Past orders (F4): record an order that has no record, re-evaluate a skipped one, and set wc_change on one in Xero.
+	 *
+	 * @param string    $tenant Tenant id.
+	 * @param \WC_Order $order  Order.
+	 * @return bool Whether a record was inserted.
+	 */
+	public static function catch_up_order( string $tenant, \WC_Order $order ): bool {
+		$row = Ledger::find( $tenant, 'order', $order->get_id() );
+		if ( ! $row ) {
+			return self::insert( $tenant, $order );
+		}
+		if ( 'skipped' === $row['status'] ) {
+			self::reevaluate( $row );
+		} elseif ( in_array( $row['status'], self::IN_XERO, true ) ) {
+			$change = Ledger::change_for( $order, (string) $row['xero_total'] );
+			self::apply( $row, fn( array $r ) => self::change_columns( $r, $change ) );
+		}
+		return false;
+	}
+
+	/**
+	 * Past refunds (F4): the order's record first when it has none and qualifies, then the refund's.
+	 *
+	 * @param string           $tenant Tenant id.
+	 * @param \WC_Order_Refund $refund Refund.
+	 * @return int Records inserted (0 to 2).
+	 */
+	public static function catch_up_refund( string $tenant, \WC_Order_Refund $refund ): int {
+		$count = 0;
+		$order = wc_get_order( $refund->get_parent_id() );
+		if ( $order instanceof \WC_Order && ! Ledger::find( $tenant, 'order', $order->get_id() ) && self::recordable( $order ) ) {
+			$count += self::insert( $tenant, $order ) ? 1 : 0;
+		}
+		return $count + ( self::record_refund( $tenant, $refund ) ? 1 : 0 );
 	}
 
 	/**
@@ -257,8 +315,9 @@ final class Watcher {
 	 *
 	 * @param string    $tenant Tenant id.
 	 * @param \WC_Order $order  Order.
+	 * @return bool Whether a record was inserted.
 	 */
-	private static function insert( string $tenant, \WC_Order $order ): void {
+	private static function insert( string $tenant, \WC_Order $order ): bool {
 		$answer = Eligibility::order( $order->get_id() );
 		$result = Ledger::insert(
 			array(
@@ -275,9 +334,11 @@ final class Watcher {
 				'reason'     => $answer['reason'],
 			)
 		);
-		if ( is_array( $result ) && $result['inserted'] && 'waiting' === $answer['status'] ) {
+		$added  = is_array( $result ) && $result['inserted'];
+		if ( $added && 'waiting' === $answer['status'] ) {
 			Runner::schedule( Runner::SYNC_HOOK, 60 );
 		}
+		return $added;
 	}
 
 	/**
