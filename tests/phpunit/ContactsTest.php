@@ -23,6 +23,13 @@ require_once dirname( __DIR__ ) . '/fixtures/xero/XeroLab.php';
  */
 final class ContactsTest extends WP_UnitTestCase {
 
+	/**
+	 * Orders made here; the table drops commit, so they are deleted by hand.
+	 *
+	 * @var int[]
+	 */
+	private array $made = array();
+
 	private const LAB_ID = 'c0000000-0000-4000-8000-000000000001';
 
 	public function set_up() {
@@ -34,6 +41,7 @@ final class ContactsTest extends WP_UnitTestCase {
 		update_option( 'perfacct_site_key', '9f8e7d6c' );
 		Events::clear();
 		delete_option( 'perfacct_settings' );
+		delete_option( 'perfacct_state' );
 		XeroLab::start();
 		$auth = 'Basic ' . base64_encode( XeroLab::CLIENT_ID . ':' . XeroLab::CLIENT_SECRET ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
 		wp_remote_post(
@@ -46,6 +54,14 @@ final class ContactsTest extends WP_UnitTestCase {
 	}
 
 	public function tear_down() {
+		foreach ( $this->made as $id ) {
+			wp_delete_post( $id, true );
+			$order = wc_get_order( $id );
+			if ( $order ) {
+				$order->delete( true );
+			}
+		}
+		$this->made = array();
 		XeroLab::stop();
 		Events::clear();
 		delete_option( 'perfacct_settings' );
@@ -172,5 +188,70 @@ final class ContactsTest extends WP_UnitTestCase {
 		$this->drop();
 		$this->assertSame( array( 'kind' => 'no_answer' ), Contacts::resolve_shared( $this->client(), XeroLab::TENANT_ONE ) );
 		$this->assertSame( array(), $this->calls() );
+	}
+
+	private function order( string $email = 'a@example.com' ): \WC_Order {
+		$order = new \WC_Order();
+		$order->set_billing_email( $email );
+		$order->set_billing_first_name( 'Ada' );
+		$order->set_billing_last_name( 'Lovelace' );
+		$order->set_billing_address_1( '1 Main St' );
+		$order->set_billing_city( 'Toronto' );
+		$order->set_billing_country( 'CA' );
+		$order->set_shipping_address_1( '9 Secret Rd' );
+		$order->set_billing_phone( '555-0100' );
+		$order->save();
+		$this->made[] = $order->get_id();
+		return $order;
+	}
+
+	public function test_customer_creates_once_with_only_the_13_keys_and_maps_the_hash(): void {
+		$order = $this->order();
+		$res   = Contacts::resolve_customer( $this->client(), XeroLab::TENANT_ONE, $order );
+		$this->assertSame( 'ok', $res['kind'] );
+		$calls = $this->calls();
+		$this->assertSame( array( 'GET', 'POST' ), array_column( $calls, 'method' ) );
+		$this->assertMatchesRegularExpression( '/^perfacct-9f8e7d6c-11111111-c-[0-9a-f]{16}-1$/', $calls[1]['idempotency_key'] );
+		$body = json_decode( (string) $calls[1]['json'], true );
+		$this->assertSame( array( 'Name', 'FirstName', 'LastName', 'EmailAddress', 'Addresses' ), array_keys( $body ) );
+		$this->assertSame( 'Ada Lovelace', $body['Name'] );
+		$this->assertSame( array( 'AddressType', 'AddressLine1', 'City', 'Country' ), array_keys( $body['Addresses'][0] ) );
+		$rows = $this->rows();
+		$this->assertSame( Contacts::email_hash( 'a@example.com' ), $rows[0]['email_hash'] );
+		$this->assertSame( '1', $rows[0]['created_by_us'] );
+		$this->assertSame( $res['contact_id'], Contacts::customer_mapped( XeroLab::TENANT_ONE, $this->order() ) );
+	}
+
+	public function test_customer_name_taken_makes_one_more_create_with_the_email(): void {
+		XeroLab::queue( 'contact_create', array( 'name-taken' ) );
+		$res = Contacts::resolve_customer( $this->client(), XeroLab::TENANT_ONE, $this->order() );
+		$this->assertSame( 'ok', $res['kind'] );
+		$posts = array_values( array_filter( $this->calls(), static fn( $r ) => 'POST' === $r['method'] ) );
+		$this->assertCount( 2, $posts );
+		$this->assertStringEndsWith( '-1', $posts[0]['idempotency_key'] );
+		$this->assertStringEndsWith( '-2', $posts[1]['idempotency_key'] );
+	}
+
+	public function test_customer_create_timeout_leaves_no_row(): void {
+		XeroLab::queue( 'contact_create', array( 'timeout' ) );
+		$this->assertSame( 'no_answer', Contacts::resolve_customer( $this->client(), XeroLab::TENANT_ONE, $this->order() )['kind'] );
+		$this->assertSame( array(), $this->rows() );
+	}
+
+	public function test_no_billing_email_uses_the_shared_contact_and_counts(): void {
+		$res = Contacts::resolve_customer( $this->client(), XeroLab::TENANT_ONE, $this->order( '' ) );
+		$this->assertSame( 'ok', $res['kind'] );
+		$this->assertSame( 1, Settings::state()['contacts_capped'] );
+		$this->assertSame( '', $this->rows()[0]['email_hash'] );
+	}
+
+	public function test_the_cap_uses_the_shared_contact_and_counts(): void {
+		add_filter( 'perfacct_max_contacts', static fn() => 1 );
+		Contacts::resolve_customer( $this->client(), XeroLab::TENANT_ONE, $this->order( 'one@example.com' ) );
+		$this->assertArrayNotHasKey( 'contacts_capped', Settings::state() );
+		$res = Contacts::resolve_customer( $this->client(), XeroLab::TENANT_ONE, $this->order( 'two@example.com' ) );
+		$this->assertSame( 'ok', $res['kind'] );
+		$this->assertSame( 1, Settings::state()['contacts_capped'] );
+		$this->assertCount( 2, $this->rows() );
 	}
 }

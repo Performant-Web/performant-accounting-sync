@@ -243,7 +243,7 @@ final class StatusTest extends WP_UnitTestCase {
 		$this->insert( 'needs_manual' );
 		$this->insert( 'created', array( 'wc_change' => 'total' ) );
 		Settings::update_state( array( 'contacts_capped' => 2 ) );
-		$this->assertLine( 8, 'amber', '5 need attention: 1 Failed, 1 Needs mapping, 1 Needs checking, 1 Needs a hand entry, 1 changed after sending, 2 without a saved contact', Status::header() );
+		$this->assertLine( 8, 'amber', '5 need attention: 1 Failed, 1 Needs mapping, 1 Needs checking, 1 Needs a hand entry, 1 changed after sending, 2 orders used the shared contact because the contacts list is full', Status::header() );
 	}
 
 	public function test_line_8_counts_a_failed_record_with_a_change_once(): void {

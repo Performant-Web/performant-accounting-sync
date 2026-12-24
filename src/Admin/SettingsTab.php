@@ -30,7 +30,7 @@ final class SettingsTab {
 		echo '<table class="form-table" role="presentation"><tbody>';
 		self::row( 'perfacct-trigger', __( 'Send orders when they reach', 'performant-accounting-sync-for-woocommerce' ), self::trigger( (string) $settings['trigger_status'] ) );
 		self::row( 'perfacct-start', __( 'Start date', 'performant-accounting-sync-for-woocommerce' ), self::start_date( (string) $settings['start_date'] ) );
-		self::row( 'perfacct-shared-name', __( 'Contact in Xero', 'performant-accounting-sync-for-woocommerce' ), self::contact( (string) $settings['shared_contact_name'] ) );
+		self::row( 'perfacct-shared-name', __( 'Contact in Xero', 'performant-accounting-sync-for-woocommerce' ), self::contact( (string) $settings['shared_contact_name'], (string) $settings['contact_mode'] ) );
 		self::row( 'perfacct-keep-data', __( 'Keep data', 'performant-accounting-sync-for-woocommerce' ), self::keep_data() );
 		echo '</tbody></table>';
 		echo '<p><button type="submit" class="button button-primary">' . esc_html__( 'Save', 'performant-accounting-sync-for-woocommerce' ) . '</button></p></form>';
@@ -102,7 +102,7 @@ final class SettingsTab {
 	public static function save( array $input ) {
 		$old     = Settings::get();
 		$changes = array();
-		foreach ( array( 'trigger_status', 'start_date', 'shared_contact_name' ) as $key ) {
+		foreach ( array( 'trigger_status', 'start_date', 'shared_contact_name', 'contact_mode' ) as $key ) {
 			if ( ! array_key_exists( $key, $input ) ) {
 				continue;
 			}
@@ -123,18 +123,21 @@ final class SettingsTab {
 		if ( array_key_exists( 'keep_data', $input ) ) {
 			update_option( Settings::KEEP_DATA, in_array( $input['keep_data'], array( true, 1, '1', 'true' ), true ) ? '1' : '0', false );
 		}
-		return array( 'confirmation_cleared' => $settings['shared_contact_name'] !== $old['shared_contact_name'] && self::name_changed( $settings ) );
+		$mode_moved = $settings['contact_mode'] !== $old['contact_mode'];
+		$name_moved = $settings['shared_contact_name'] !== $old['shared_contact_name'];
+		return array( 'confirmation_cleared' => ( $name_moved || $mode_moved ) && self::name_changed( $settings, $name_moved ) );
 	}
 
 	/**
 	 * The shared contact's name changed: forget its row, and pause sending if the mapping hash moved.
 	 *
-	 * @param array<string, mixed> $settings Stored settings.
+	 * @param array<string, mixed> $settings   Stored settings.
+	 * @param bool                 $name_moved Whether the shared name changed (not only the mode).
 	 * @return bool Whether the confirmation was cleared.
 	 */
-	private static function name_changed( array $settings ): bool {
+	private static function name_changed( array $settings, bool $name_moved ): bool {
 		$tenant = OAuth::tenant();
-		if ( null !== $tenant ) {
+		if ( $name_moved && null !== $tenant ) {
 			Contacts::forget_shared( $tenant['id'] );
 		}
 		$stored = (string) $settings['confirmed_hash'];
@@ -160,6 +163,9 @@ final class SettingsTab {
 	private static function error_for( string $key, $value, array $old ): ?string {
 		if ( 'trigger_status' === $key ) {
 			return in_array( $value, array( 'processing', 'completed' ), true ) ? null : __( 'Choose Completed or Processing.', 'performant-accounting-sync-for-woocommerce' );
+		}
+		if ( 'contact_mode' === $key ) {
+			return in_array( $value, array( 'shared', 'per_customer' ), true ) ? null : __( 'Choose one contact or a contact per customer.', 'performant-accounting-sync-for-woocommerce' );
 		}
 		if ( 'shared_contact_name' === $key ) {
 			$len = is_string( $value ) ? mb_strlen( trim( sanitize_text_field( $value ) ) ) : 0;
@@ -228,15 +234,21 @@ final class SettingsTab {
 	}
 
 	/**
-	 * The shared contact's name, with what it sends (§13).
+	 * The contact choice: one shared contact (default) or one per customer, each with what it sends (§13).
 	 *
-	 * @param string $name Stored name.
+	 * @param string $name Stored shared name.
+	 * @param string $mode Stored contact mode.
 	 */
-	private static function contact( string $name ): string {
-		$sent = __( "Sent: the shared contact's name, once; each invoice and credit note's reference, date, currency, line descriptions, quantities, amounts, account codes, tax rates and tax amounts.", 'performant-accounting-sync-for-woocommerce' );
-		return esc_html__( 'One contact for all orders, named:', 'performant-accounting-sync-for-woocommerce' )
-			. ' <input type="text" id="perfacct-shared-name" name="shared_contact_name" class="regular-text" maxlength="100" required value="' . esc_attr( $name ) . '">'
-			. '<p class="description" data-perfacct-sent>' . esc_html( $sent ) . '</p>';
+	private static function contact( string $name, string $mode ): string {
+		$shared   = __( "Sent: the shared contact's name, once; each invoice and credit note's reference, date, currency, line descriptions, quantities, amounts, account codes, tax rates and tax amounts.", 'performant-accounting-sync-for-woocommerce' );
+		$customer = __( "Sent: on a customer's first order, the billing name or company, email and billing address as a contact; then, as above, each invoice and credit note's reference, date, currency, line descriptions, quantities, amounts, account codes, tax rates and tax amounts. The site keeps only a hash of the email and the Xero contact id.", 'performant-accounting-sync-for-woocommerce' );
+		return '<p><label><input type="radio" name="contact_mode" value="shared"' . checked( 'per_customer' !== $mode, true, false ) . '> '
+			. esc_html__( 'One contact for all orders, named:', 'performant-accounting-sync-for-woocommerce' )
+			. ' <input type="text" id="perfacct-shared-name" name="shared_contact_name" class="regular-text" maxlength="100" required value="' . esc_attr( $name ) . '"></label></p>'
+			. '<p class="description" data-perfacct-sent>' . esc_html( $shared ) . '</p>'
+			. '<p><label><input type="radio" name="contact_mode" value="per_customer"' . checked( 'per_customer', $mode, false ) . '> '
+			. esc_html__( 'A contact per customer', 'performant-accounting-sync-for-woocommerce' ) . '</label></p>'
+			. '<p class="description" data-perfacct-sent-customer>' . esc_html( $customer ) . '</p>';
 	}
 
 	/**
