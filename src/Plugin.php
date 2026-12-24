@@ -37,6 +37,7 @@ final class Plugin {
 		add_action( 'rest_api_init', array( Rest::class, 'register_routes' ) );
 		if ( is_admin() ) {
 			Admin\Screen::register();
+			Admin\OrderBox::register();
 		}
 
 		add_action( Jobs\ScanJob::HOOK, array( Jobs\ScanJob::class, 'batch' ) );
