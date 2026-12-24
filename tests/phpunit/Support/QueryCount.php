@@ -23,6 +23,9 @@ final class QueryCount {
 		}
 		wp_cache_flush();
 		wp_load_alloptions(); // WordPress loads these before any of our code runs.
+		wp_get_current_user(); // The signed-in user and their meta are loaded by WordPress before the route runs.
+		get_userdata( get_current_user_id() ); // Multisite looks the user up again by ID.
+		get_user_meta( get_current_user_id() );
 		$wpdb->queries = array();
 	}
 
