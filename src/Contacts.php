@@ -22,6 +22,16 @@ final class Contacts {
 	private const SHARED = '';
 
 	/**
+	 * The map's key for a customer: SHA-256 of the trimmed, lower-cased email (SPEC §9). Shared by
+	 * per-customer mode and Privacy.
+	 *
+	 * @param string $email Email address.
+	 */
+	public static function email_hash( string $email ): string {
+		return hash( 'sha256', strtolower( trim( $email ) ) );
+	}
+
+	/**
 	 * The contact name the preview shows. Per-customer mode arrives in milestone 4.
 	 *
 	 * @param WC_Order $order The order.
@@ -198,7 +208,7 @@ final class Contacts {
 	/**
 	 * Whether the contacts table exists.
 	 */
-	private static function table_exists(): bool {
+	public static function table_exists(): bool {
 		global $wpdb;
 		$table = Lifecycle::contacts_table();
 		return $table === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
