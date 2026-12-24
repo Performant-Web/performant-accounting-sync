@@ -10,6 +10,12 @@ namespace Performant\AccountingSync\Tests\Jobs;
 use Performant\AccountingSync\Core\Clock;
 use Performant\AccountingSync\Jobs\BackfillJob;
 use Performant\AccountingSync\Jobs\Runner;
+use Performant\AccountingSync\Jobs\SyncJob;
+use Performant\AccountingSync\Core\Lock;
+use Performant\AccountingSync\Mapping;
+use Performant\AccountingSync\Tests\XeroLab;
+use Performant\AccountingSync\Vault;
+use Performant\AccountingSync\Xero\OAuth;
 use Performant\AccountingSync\Ledger;
 use Performant\AccountingSync\Lifecycle;
 use Performant\AccountingSync\Settings;
@@ -17,6 +23,7 @@ use Performant\AccountingSync\Watcher;
 use Performant\AccountingSync\Tests\Builder\BuilderCase;
 
 require_once dirname( __DIR__ ) . '/Builder/BuilderCase.php';
+require_once dirname( __DIR__, 2 ) . '/fixtures/xero/XeroLab.php';
 
 // phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- Tests use our own table.
 
@@ -84,6 +91,12 @@ class BackfillTest extends BuilderCase {
 	}
 
 	public function tear_down(): void {
+		XeroLab::stop();
+		Vault::forget();
+		Clock::reset();
+		Lock::release( 'sync' );
+		remove_all_filters( 'pre_http_request' );
+		remove_all_filters( 'woocommerce_order_query_args' );
 		remove_filter( 'query', array( $this, 'count_query' ) );
 		parent::tear_down();
 	}
@@ -253,5 +266,155 @@ class BackfillTest extends BuilderCase {
 		Settings::set_sync_on( false );
 		$this->run_job();
 		$this->assertSame( 'stopped', Runner::progress( 'backfill' )['status'] );
+	}
+
+	public function test_a_failed_batch_stores_the_progress_up_to_the_last_document_handled(): void {
+		for ( $i = 0; $i < 4; $i++ ) {
+			$this->bare_order();
+		}
+		$this->drop_records();
+		\Performant\AccountingSync\Core\Events::clear();
+		$this->assertTrue( BackfillJob::start() );
+		$seen = array();
+		add_filter(
+			'woocommerce_order_get_currency',
+			static function ( $currency, $order ) use ( &$seen ) {
+				$seen[ $order->get_id() ] = true;
+				if ( 3 === count( $seen ) ) {
+					throw new \RuntimeException( 'The 3rd order could not be read.' );
+				}
+				return $currency;
+			},
+			10,
+			2
+		);
+		BackfillJob::batch();
+		$p = Runner::progress( 'backfill' );
+		$this->assertSame( 'failed', $p['status'] );
+		$this->assertSame( 2, $p['found'], 'found counts the records inserted.' );
+		$this->assertSame( 2, $p['done'] );
+		$this->assertSame( array_key_last( array_slice( $seen, 1, 1, true ) ), $p['last_id'] );
+		global $wpdb;
+		$this->assertSame( 2, (int) $wpdb->get_var( 'SELECT COUNT(*) FROM `' . Lifecycle::records_table() . '`' ) );
+		$errors = array_filter( \Performant\AccountingSync\Core\Events::lines( 20 ), static fn( $l ) => 'backfill' === ( $l['type'] ?? '' ) && 'error' === ( $l['level'] ?? '' ) );
+		$this->assertCount( 1, $errors );
+	}
+
+	public function test_a_record_already_in_xero_gets_only_wc_change_total_and_no_request_is_made(): void {
+		$order = $this->make( 'completed' );
+		$row   = $this->row( $order->get_id() );
+		Ledger::write(
+			(int) $row['id'],
+			(int) $row['version'],
+			array(
+				'status'     => 'created',
+				'xero_total' => '51.9800',
+			)
+		);
+		Settings::set_sync_on( false );
+		$order->set_total( '60.00' );
+		$order->save();
+		Watcher::forget_new();
+		Settings::set_sync_on( true );
+		// Put the record back as it was before the edit was noticed, so only the backfill can set wc_change.
+		$row = $this->row( $order->get_id() );
+		Ledger::write(
+			(int) $row['id'],
+			(int) $row['version'],
+			array(
+				'wc_total'  => '51.9800',
+				'wc_change' => 'none',
+			)
+		);
+		$before = $this->row( $order->get_id() );
+		$calls  = 0;
+		add_filter(
+			'pre_http_request',
+			static function ( $pre ) use ( &$calls ) {
+				++$calls;
+				return $pre;
+			}
+		);
+		$this->assertTrue( BackfillJob::start() );
+		$this->run_job();
+		$after = $this->row( $order->get_id() );
+		$this->assertSame( 'total', $after['wc_change'] );
+		$this->assertSame( 'created', $after['status'] );
+		$same = array( 'status', 'xero_total', 'wc_total', 'doc_date', 'reference', 'attempt' );
+		foreach ( $same as $col ) {
+			$this->assertSame( $before[ $col ], $after[ $col ], $col );
+		}
+		$this->assertSame( 0, $calls );
+	}
+
+	public function test_40_orders_found_then_sent_make_12_label_lookups_each_before_its_post(): void {
+		Settings::update( array( 'start_date' => gmdate( 'Y-m-d', time() - 10 * DAY_IN_SECONDS ) ) );
+		Settings::set_sync_on( false );
+		$installed = time() - DAY_IN_SECONDS;
+		update_option( 'perfacct_installed_at', gmdate( 'Y-m-d H:i:s', $installed ) );
+		$before = array();
+		for ( $i = 0; $i < 40; $i++ ) {
+			$order = $this->make( 'completed' );
+			$order->set_date_created( $i < 12 ? $installed - ( 2 + $i ) * HOUR_IN_SECONDS : $installed + ( 1 + $i ) * 60 );
+			$order->save();
+			Watcher::forget_new();
+			if ( $i < 12 ) {
+				$before[] = $order->get_id();
+			}
+		}
+		$this->drop_records();
+		$this->connect_lab();
+		Settings::set_sync_on( true );
+		$this->assertTrue( BackfillJob::start() );
+		$this->run_job();
+		global $wpdb;
+		$this->assertSame( 40, (int) $wpdb->get_var( 'SELECT COUNT(*) FROM `' . Lifecycle::records_table() . '`' ) );
+		$open = 'SELECT COUNT(*) FROM `' . Lifecycle::records_table() . "` WHERE status NOT IN ('created','needs_check')";
+		$runs = 0;
+		while ( $runs < 30 && 0 < (int) $wpdb->get_var( $open ) ) {
+			SyncJob::batch();
+			++$runs;
+		}
+		$requests = XeroLab::requests();
+		$lookups  = array();
+		foreach ( $requests as $n => $r ) {
+			if ( 'GET' === $r['method'] && '/api.xro/2.0/Invoices' === $r['path'] && str_contains( $r['where'], 'Reference.StartsWith' ) ) {
+				$lookups[ $n ] = $r['where'];
+			}
+		}
+		$this->assertCount( 12, $lookups );
+		foreach ( $before as $id ) {
+			$label = 'WC-' . wc_get_order( $id )->get_order_number() . ' ';
+			$look  = null;
+			$post  = null;
+			foreach ( $requests as $n => $r ) {
+				if ( null === $look && isset( $lookups[ $n ] ) && str_contains( $r['where'], $label ) ) {
+					$look = $n;
+				}
+				if ( null === $post && 'POST' === $r['method'] && '/api.xro/2.0/Invoices' === $r['path'] && str_contains( (string) $r['json'], $label ) ) {
+					$post = $n;
+				}
+			}
+			$this->assertNotNull( $look, "Order $id was looked up." );
+			$this->assertNotNull( $post, "Order $id was sent." );
+			$this->assertLessThan( $post, $look );
+		}
+		$this->assertCount( 40, XeroLab::invoices_held() );
+	}
+
+	private function connect_lab(): void {
+		XeroLab::start();
+		OAuth::save_credentials( XeroLab::CLIENT_ID, XeroLab::CLIENT_SECRET );
+		OAuth::authorize_url( 1 );
+		OAuth::callback( array( 'state' => (string) get_transient( 'perfacct_oauth_1' ) ), 1 );
+		as_unschedule_all_actions( Runner::SYNC_HOOK, array(), Runner::GROUP );
+		$lists                 = (array) Settings::cache()['lists'];
+		$lists['organisation'] = array(
+			'name'          => 'Lab Co',
+			'base_currency' => 'CAD',
+		);
+		Settings::update_cache( array( 'lists' => $lists ) );
+		Settings::update( array( 'confirmed_hash' => Mapping::hash() ) );
+		Clock::$fake_sleep = true;
 	}
 }

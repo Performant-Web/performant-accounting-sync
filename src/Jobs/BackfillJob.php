@@ -75,9 +75,9 @@ final class BackfillJob {
 	/**
 	 * Read one page of the current phase and hand each document to the Watcher.
 	 *
-	 * @param array<string, mixed> $p Progress.
+	 * @param array<string, mixed> $p Progress; kept as of the last document handled, so a failure reports what was inserted.
 	 */
-	private static function run_batch( array $p ): void {
+	private static function run_batch( array &$p ): void {
 		$tenant = Watcher::recording_tenant();
 		if ( null === $tenant ) {
 			$p['status'] = 'stopped';
@@ -90,13 +90,13 @@ final class BackfillJob {
 		foreach ( $docs as $doc ) {
 			$p['found']  += self::handle( $tenant, $doc );
 			$p['last_id'] = $doc->get_id();
+			++$p['done'];
+			++$p['phase_done'];
 			++$read;
 			if ( Runner::out_of_time( $started, self::SECS ) ) {
 				break;
 			}
 		}
-		$p['done']       += $read;
-		$p['phase_done'] += $read;
 		if ( count( $docs ) === $read && self::SIZE > $read ) {
 			$p = self::next_phase( $p );
 		}
