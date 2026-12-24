@@ -652,6 +652,12 @@ final class RecoveryTest extends WP_UnitTestCase {
 			$status = $this->status( $id );
 			if ( in_array( $status, array( 'created', 'created_mismatch', 'found_existing' ), true ) ) {
 				$this->assertSame( 1, $this->live_invoices( $reference ), $where . ' is ' . $status );
+			} else {
+				// #56's Decisions: anything not settled as created-like has no live entry, or is held for a check.
+				$this->assertTrue(
+					0 === $this->live_invoices( $reference ) || 'needs_check' === $status,
+					$where . ' is ' . $status . ' with ' . $this->live_invoices( $reference ) . ' live entries'
+				);
 			}
 			$ended[ $status ] = ( $ended[ $status ] ?? 0 ) + 1;
 		}
