@@ -37,6 +37,7 @@ Orders and refunds made while the plugin was deactivated or syncing was off are 
 == Changelog ==
 
 = 0.1.0 =
+* In development. Privacy: Tools → Export and Erase Personal Data include the Xero contacts linked to a customer's email (erasing removes the link on this site, never anything in Xero), and the privacy-policy guide has suggested text on what goes to Xero.
 * In development. Find past orders and refunds (Settings tab, REST `POST /backfill`): orders and refunds in the last 30 days (or since the start date) that have no record get one, in batches of 200; it also runs when syncing is switched on again after the site address changed.
 * In development. The Accounting box on the order screen (HPOS and posts storage): the order's and its refunds' status, Xero numbers as links and the fix for each.
 * In development. Reconciliation row actions: Retry, Look again, Send anyway, Mark handled, Mark resolved and a Preview link (the row changes in place from the route's answer, no reload); REST `POST /records/<id>/retry`, `look-again`, `send-anyway`, `handled` and `resolve`.
