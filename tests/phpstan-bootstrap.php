@@ -177,24 +177,13 @@ if ( ! class_exists( 'WC_Order_Item' ) ) {
 		public function get_order_number() {
 			return '';
 		}
-	}
 
-	class WC_Order extends WC_Abstract_Order {
 		/**
 		 * The order's total tax.
 		 *
 		 * @return string
 		 */
 		public function get_total_tax() {
-			return '';
-		}
-
-		/**
-		 * The order total.
-		 *
-		 * @return string
-		 */
-		public function get_total() {
 			return '';
 		}
 
@@ -208,6 +197,37 @@ if ( ! class_exists( 'WC_Order_Item' ) ) {
 		}
 
 		/**
+		 * When it was created.
+		 *
+		 * @return WC_DateTime|null
+		 */
+		public function get_date_created() {
+			return null;
+		}
+	}
+
+	class WC_Order_Refund extends WC_Abstract_Order {
+		/**
+		 * The refund amount.
+		 *
+		 * @return string
+		 */
+		public function get_amount() {
+			return '';
+		}
+	}
+
+	class WC_Order extends WC_Abstract_Order {
+		/**
+		 * The order total.
+		 *
+		 * @return string
+		 */
+		public function get_total() {
+			return '';
+		}
+
+		/**
 		 * The status, without the wc- prefix.
 		 *
 		 * @return string
@@ -216,14 +236,6 @@ if ( ! class_exists( 'WC_Order_Item' ) ) {
 			return '';
 		}
 
-		/**
-		 * When it was created.
-		 *
-		 * @return WC_DateTime|null
-		 */
-		public function get_date_created() {
-			return null;
-		}
 	}
 
 	class WC_Tax {

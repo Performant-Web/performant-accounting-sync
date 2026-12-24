@@ -69,10 +69,12 @@ final class InvoiceBuilder {
 	/**
 	 * One line of any kind, amounts as integers (rules 1 to 3).
 	 *
+	 * @internal Shared with CreditNoteBuilder.
+	 *
 	 * @param \WC_Order_Item $item Product, shipping or fee item.
 	 * @return array<string, mixed>
 	 */
-	private static function line( \WC_Order_Item $item ): array {
+	public static function line( \WC_Order_Item $item ): array {
 		$set      = Mapping::tax_set( $item );
 		$settings = Settings::get();
 		$line     = array(
@@ -127,11 +129,13 @@ final class InvoiceBuilder {
 	/**
 	 * Rule 4: a difference of at most one cent per taxed line goes to the line with the most tax.
 	 *
+	 * @internal Shared with CreditNoteBuilder.
+	 *
 	 * @param array<int, array<string, mixed>> $lines     Lines.
 	 * @param int                              $order_tax round2( order total tax ).
 	 * @return array<int, array<string, mixed>>
 	 */
-	private static function one_cent_rule( array $lines, int $order_tax ): array {
+	public static function one_cent_rule( array $lines, int $order_tax ): array {
 		$sum     = 0;
 		$taxed   = 0;
 		$largest = null;
@@ -154,10 +158,12 @@ final class InvoiceBuilder {
 	/**
 	 * The §13 fields of one line; nothing else.
 	 *
+	 * @internal Shared with CreditNoteBuilder.
+	 *
 	 * @param array<string, mixed> $line Line.
 	 * @return array<string, string>
 	 */
-	private static function body_line( array $line ): array {
+	public static function body_line( array $line ): array {
 		return array(
 			'Description' => $line['description'],
 			'Quantity'    => Money::format_quantity( $line['qty'] ),
@@ -185,9 +191,11 @@ final class InvoiceBuilder {
 	/**
 	 * Rule 7: the order's created date in the site's time zone.
 	 *
-	 * @param \WC_Order $order Order.
+	 * @internal Shared with CreditNoteBuilder.
+	 *
+	 * @param \WC_Abstract_Order $order Order or refund.
 	 */
-	private static function date( \WC_Order $order ): string {
+	public static function date( \WC_Abstract_Order $order ): string {
 		$created = $order->get_date_created();
 		if ( ! $created ) {
 			return current_time( 'Y-m-d' );
@@ -199,9 +207,11 @@ final class InvoiceBuilder {
 	/**
 	 * Round ten-thousandths to whole cents, half away from zero.
 	 *
+	 * @internal Shared with CreditNoteBuilder.
+	 *
 	 * @param int $amount Ten-thousandths.
 	 */
-	private static function round2( int $amount ): int {
+	public static function round2( int $amount ): int {
 		return Money::divide( $amount, 100, 1 ) * 100;
 	}
 }
