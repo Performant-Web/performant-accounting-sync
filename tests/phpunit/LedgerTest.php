@@ -56,21 +56,35 @@ class LedgerTest extends WP_UnitTestCase {
 		);
 	}
 
-	private function refund_args( $order, int $amount ): array {
-		return array(
-			'order_id' => $order->get_id(),
-			'amount'   => $amount,
-		);
+	private function debug_log_size(): int {
+		clearstatcache();
+		$file = WP_CONTENT_DIR . '/debug.log';
+		return is_file( $file ) ? (int) filesize( $file ) : 0;
 	}
 
 	public function test_reference_for_order_and_refund() {
-		$order  = wc_create_order();
-		$refund = wc_create_refund( $this->refund_args( $order, 0 ) );
-		if ( is_wp_error( $refund ) ) {
-			$order->set_total( 10 );
-			$order->save();
-			$refund = wc_create_refund( $this->refund_args( $order, 1 ) );
-		}
+		$order = wc_create_order();
+		$item  = new \WC_Order_Item_Product();
+		$item->set_name( 'Ledger test item' );
+		$item->set_subtotal( '12.00' );
+		$item->set_total( '12.00' );
+		$order->add_item( $item );
+		$order->set_total( '12.00' );
+		$order->save();
+		$refund = wc_create_refund(
+			array(
+				'order_id'   => $order->get_id(),
+				'amount'     => '12.00',
+				'line_items' => array(
+					$item->get_id() => array(
+						'qty'          => 0,
+						'refund_total' => 12,
+						'refund_tax'   => array(),
+					),
+				),
+			)
+		);
+		$this->assertInstanceOf( \WC_Order_Refund::class, $refund );
 		$n = $order->get_order_number();
 		$this->assertSame( sprintf( 'WC-%s [9f8e7d6c-o%d]', $n, $order->get_id() ), Ledger::reference( $order ) );
 		$this->assertSame( sprintf( 'WC-%s R [9f8e7d6c-r%d]', $n, $refund->get_id() ), Ledger::reference( $refund ) );
@@ -83,12 +97,20 @@ class LedgerTest extends WP_UnitTestCase {
 	}
 
 	public function test_duplicate_insert_returns_the_first_row() {
-		$first  = Ledger::insert( $this->row() );
-		$second = Ledger::insert( $this->row() );
+		$first    = Ledger::insert( $this->row() );
+		$log_size = $this->debug_log_size();
+		$second   = Ledger::insert( $this->row() );
 		$this->assertTrue( $first['inserted'] );
 		$this->assertFalse( $second['inserted'] );
 		$this->assertSame( $first['id'], $second['id'] );
 		$this->assertCount( 1, Ledger::for_order( 1001 ) );
+		$this->assertSame( $log_size, $this->debug_log_size(), 'The duplicate insert must not write to debug.log.' );
+	}
+
+	public function test_null_reason_is_stored_as_sql_null(): void {
+		global $wpdb;
+		$id = Ledger::insert( $this->row() )['id'];
+		$this->assertSame( '1', (string) $wpdb->get_var( $wpdb->prepare( 'SELECT reason IS NULL FROM `' . Lifecycle::records_table() . '` WHERE id = %d', $id ) ) );
 	}
 
 	public function test_set_xero_status_writes_only_while_the_record_has_an_entry() {
