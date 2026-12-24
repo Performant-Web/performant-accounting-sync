@@ -8,6 +8,7 @@
 namespace Performant\AccountingSync\Tests;
 
 use Performant\AccountingSync\Core\Clock;
+use Performant\AccountingSync\Admin\RecordView;
 use Performant\AccountingSync\Lifecycle;
 use Performant\AccountingSync\Mapping;
 use Performant\AccountingSync\Settings;
@@ -242,7 +243,37 @@ final class StatusTest extends WP_UnitTestCase {
 		$this->insert( 'needs_manual' );
 		$this->insert( 'created', array( 'wc_change' => 'total' ) );
 		Settings::update_state( array( 'contacts_capped' => 2 ) );
-		$this->assertLine( 8, 'amber', '7 need attention: 1 Failed, 1 Needs mapping, 1 Needs checking, 1 Needs a hand entry, 1 changed after sending, 2 without a saved contact', Status::header() );
+		$this->assertLine( 8, 'amber', '5 need attention: 1 Failed, 1 Needs mapping, 1 Needs checking, 1 Needs a hand entry, 1 changed after sending, 2 without a saved contact', Status::header() );
+	}
+
+	public function test_line_8_counts_a_failed_record_with_a_change_once(): void {
+		global $wpdb;
+		$this->connect();
+		$this->insert( 'failed', array( 'wc_change' => 'total' ) );
+		$this->insert( 'created', array( 'wc_change' => 'total' ) );
+		$before = $wpdb->num_queries;
+		$line   = Status::header();
+		$this->assertLessThanOrEqual( 2, $wpdb->num_queries - $before );
+		$this->assertLine( 8, 'amber', '2 need attention: 1 Failed, 2 changed after sending', $line );
+	}
+
+	public function test_xero_url_uses_the_short_code_when_there_is_one(): void {
+		$id     = '11111111-2222-4333-8444-555555555555';
+		$direct = RecordView::xero_url( $this->row( 'created', array( 'xero_id' => $id ) ) );
+		$this->assertSame( 'https://go.xero.com/AccountsReceivable/View.aspx?InvoiceID=' . $id, $direct );
+		Settings::update_cache( array( 'lists' => array( 'organisation' => array( 'short_code' => '!ABC12' ) ) ) );
+		$invoice = RecordView::xero_url( $this->row( 'created', array( 'xero_id' => $id ) ) );
+		$credit  = RecordView::xero_url(
+			$this->row(
+				'created',
+				array(
+					'xero_id'  => $id,
+					'doc_type' => 'refund',
+				)
+			)
+		);
+		$this->assertSame( 'https://go.xero.com/organisationlogin/default.aspx?shortcode=%21ABC12&redirecturl=' . rawurlencode( '/AccountsReceivable/View.aspx?InvoiceID=' . $id ), $invoice );
+		$this->assertSame( 'https://go.xero.com/organisationlogin/default.aspx?shortcode=%21ABC12&redirecturl=' . rawurlencode( '/AccountsReceivable/ViewCreditNote.aspx?creditNoteID=' . $id ), $credit );
 	}
 
 	public function test_line_8_over_9_and_line_7_over_8(): void {
@@ -286,18 +317,18 @@ final class StatusTest extends WP_UnitTestCase {
 			'handled'          => 'Handled outside',
 		);
 		foreach ( $labels as $status => $label ) {
-			$this->assertSame( $label, Status::record_view( $this->row( $status ) )['label'] );
+			$this->assertSame( $label, RecordView::record_view( $this->row( $status ) )['label'] );
 		}
 	}
 
 	public function test_record_view_fixes(): void {
-		$this->assertSame( 'Xero says no', Status::record_view( $this->row( 'failed', array( 'message' => 'Xero says no' ) ) )['fix'] );
-		$this->assertSame( 'Look in Xero for ref-1.', Status::record_view( $this->row( 'needs_check' ) )['fix'] );
-		$this->assertSame( 'Xero shows 9.0000, the document is 10.0000. Correct the draft in Xero, then Mark resolved.', Status::record_view( $this->row( 'created_mismatch', array( 'xero_total' => '9.0000' ) ) )['fix'] );
-		$this->assertSame( 'Sent after order 7 is recorded and in Xero.', Status::record_view( $this->row( 'waiting_order', array( 'order_id' => 7 ) ) )['fix'] );
-		$this->assertSame( 'created before the start date', Status::record_view( $this->row( 'skipped', array( 'reason' => 'before_start' ) ) )['fix'] );
-		$this->assertSame( 'Create this entry in Xero by hand, then Mark handled. (the total is 0)', Status::record_view( $this->row( 'needs_manual', array( 'reason' => 'zero_total' ) ) )['fix'] );
-		$view = Status::record_view( $this->row( 'created', array( 'xero_id' => '11111111-2222-4333-8444-555555555555' ) ) );
+		$this->assertSame( 'Xero says no', RecordView::record_view( $this->row( 'failed', array( 'message' => 'Xero says no' ) ) )['fix'] );
+		$this->assertSame( 'Look in Xero for ref-1.', RecordView::record_view( $this->row( 'needs_check' ) )['fix'] );
+		$this->assertSame( 'Xero shows 9.0000, the document is 10.0000. Correct the draft in Xero, then Mark resolved.', RecordView::record_view( $this->row( 'created_mismatch', array( 'xero_total' => '9.0000' ) ) )['fix'] );
+		$this->assertSame( 'Sent after order 7 is recorded and in Xero.', RecordView::record_view( $this->row( 'waiting_order', array( 'order_id' => 7 ) ) )['fix'] );
+		$this->assertSame( 'created before the start date', RecordView::record_view( $this->row( 'skipped', array( 'reason' => 'before_start' ) ) )['fix'] );
+		$this->assertSame( 'Create this entry in Xero by hand, then Mark handled. (the total is 0)', RecordView::record_view( $this->row( 'needs_manual', array( 'reason' => 'zero_total' ) ) )['fix'] );
+		$view = RecordView::record_view( $this->row( 'created', array( 'xero_id' => '11111111-2222-4333-8444-555555555555' ) ) );
 		$this->assertSame( 'Open in Xero', $view['link']['text'] );
 		$this->assertStringStartsWith( 'https://go.xero.com/', $view['link']['url'] );
 	}
