@@ -39,6 +39,8 @@ final class XeroLab {
 		'POST /api.xro/2.0/Contacts'    => 'contact_create',
 		'POST /api.xro/2.0/Invoices'    => 'invoice_create',
 		'GET /api.xro/2.0/Invoices'     => 'invoice_list',
+		'POST /api.xro/2.0/CreditNotes' => 'credit_create',
+		'GET /api.xro/2.0/CreditNotes'  => 'credit_list',
 	);
 
 	private const FILES = array(
@@ -204,8 +206,8 @@ final class XeroLab {
 		}
 
 		$query = self::query_of( $url );
-		if ( 'invoice_list' === $route && str_contains( (string) ( $query['where'] ?? '' ), '.StartsWith(' ) ) {
-			$route = 'invoice_label';
+		if ( in_array( $route, array( 'invoice_list', 'credit_list' ), true ) && str_contains( (string) ( $query['where'] ?? '' ), '.StartsWith(' ) ) {
+			$route = 'invoice_list' === $route ? 'invoice_label' : 'credit_label';
 		}
 		$json          = json_decode( is_string( $args['body'] ?? null ) ? $args['body'] : '', true );
 		self::$request = array(
@@ -255,11 +257,11 @@ final class XeroLab {
 		if ( 'contacts' === $route || 'contact_create' === $route ) {
 			return self::contacts( $route, 'ok', $host, $state );
 		}
-		if ( 'invoice_create' === $route ) {
-			return self::invoice( $host, $state );
+		if ( 'invoice_create' === $route || 'credit_create' === $route ) {
+			return self::invoice( $host, $state, 'credit_create' === $route );
 		}
-		if ( 'invoice_list' === $route || 'invoice_label' === $route ) {
-			return self::invoices( $host, $state );
+		if ( in_array( $route, array( 'invoice_list', 'invoice_label', 'credit_list', 'credit_label' ), true ) ) {
+			return self::invoices( $host, $state, str_starts_with( $route, 'credit' ) );
 		}
 		return self::from_file( self::FILES[ $route ], $host, $state );
 	}
@@ -268,48 +270,51 @@ final class XeroLab {
 	 * An invoice create: Xero computes the total from the lines (Exclusive: net plus tax), and a repeated
 	 * Idempotency-Key gets the same invoice back.
 	 *
-	 * @param string               $host  Request host.
-	 * @param array<string, mixed> $state The lab's state.
+	 * @param string               $host   Request host.
+	 * @param array<string, mixed> $state  The lab's state.
+	 * @param bool                 $credit A credit note (POST CreditNotes), kept apart from the invoices.
 	 * @return array<string, mixed>
 	 */
-	private static function invoice( string $host, array $state ): array {
+	private static function invoice( string $host, array $state, bool $credit = false ): array {
+		$set = $credit ? 'credit_notes' : 'invoices';
 		$key = self::$request['key'];
 		self::maybe_crash( 'after_sending' );
 		if ( '' !== $key && isset( $state['idem'][ $key ] ) && empty( $state['ignore_idempotency'] ) ) {
-			return self::invoice_answer( $state['idem'][ $key ], $host, $state );
+			return self::invoice_answer( $state['idem'][ $key ], $host, $state, $credit );
 		}
 		$json   = self::$request['json'];
 		$cents  = 0;
 		foreach ( (array) ( $json['LineItems'] ?? array() ) as $line ) {
 			$cents += (int) round( (float) $line['Quantity'] * (float) $line['UnitAmount'] * 100 ) + (int) round( (float) $line['TaxAmount'] * 100 );
 		}
-		$number  = count( $state['invoices'] ?? array() ) + 1;
+		$number  = count( $state[ $set ] ?? array() ) + 1;
 		$invoice = array(
-			'{id}'        => sprintf( 'a0000000-0000-4000-8000-%012d', $number ),
-			'{number}'    => 'INV-' . $number,
+			'{id}'        => sprintf( $credit ? 'b0000000-0000-4000-8000-%012d' : 'a0000000-0000-4000-8000-%012d', $number ),
+			'{number}'    => ( $credit ? 'CN-' : 'INV-' ) . $number,
 			'{reference}' => (string) ( $json['Reference'] ?? '' ),
 			'{total}'     => number_format( ( $state['total_override'] ?? null ) ?? $cents / 100, 2, '.', '' ),
 			'{contact}'   => (string) ( $json['Contact']['ContactID'] ?? '' ),
 			'{status}'    => 'DRAFT',
 		);
-		$state['invoices'][] = $invoice;
+		$state[ $set ][] = $invoice;
 		if ( '' !== $key ) {
 			$state['idem'][ $key ] = $invoice;
 		}
 		self::save( $state );
 		self::maybe_crash( 'after_answer' );
-		return self::invoice_answer( $invoice, $host, $state );
+		return self::invoice_answer( $invoice, $host, $state, $credit );
 	}
 
 	/**
 	 * GET Invoices: every stored invoice (whatever its status) whose Reference passes the where filter.
 	 * Filters: `Reference=="<text>"` and `Reference.StartsWith("<text>")`, with `\"` and `\\` escapes.
 	 *
-	 * @param string               $host  Request host.
-	 * @param array<string, mixed> $state The lab's state.
+	 * @param string               $host   Request host.
+	 * @param array<string, mixed> $state  The lab's state.
+	 * @param bool                 $credit GET CreditNotes: the credit notes, not the invoices.
 	 * @return array<string, mixed>
 	 */
-	private static function invoices( string $host, array $state ): array {
+	private static function invoices( string $host, array $state, bool $credit = false ): array {
 		$where = (string) ( self::$request['query']['where'] ?? '' );
 		$text  = '((?:[^"\\\\]|\\\\.)*)';
 		$exact = 1 === preg_match( '/^Reference=="' . $text . '"$/', $where, $m );
@@ -319,21 +324,21 @@ final class XeroLab {
 		}
 		$needle = preg_replace( '/\\\\(.)/', '$1', $m[1] );
 		$found  = array();
-		foreach ( (array) ( $state['invoices'] ?? array() ) as $invoice ) {
+		foreach ( (array) ( $state[ $credit ? 'credit_notes' : 'invoices' ] ?? array() ) as $invoice ) {
 			$ref = $invoice['{reference}'];
 			if ( $exact ? $ref === $needle : str_starts_with( $ref, $needle ) ) {
 				$found[] = array(
-					'InvoiceID'     => $invoice['{id}'],
-					'InvoiceNumber' => $invoice['{number}'],
+					( $credit ? 'CreditNoteID' : 'InvoiceID' )         => $invoice['{id}'],
+					( $credit ? 'CreditNoteNumber' : 'InvoiceNumber' ) => $invoice['{number}'],
 					'Reference'     => $ref,
-					'Type'          => 'ACCREC',
+					'Type'          => $credit ? 'ACCRECCREDIT' : 'ACCREC',
 					'Status'        => $invoice['{status}'] ?? 'DRAFT',
 					'Total'         => $invoice['{total}'],
 					'Contact'       => array( 'ContactID' => $invoice['{contact}'] ),
 				);
 			}
 		}
-		return self::answer( 200, array( 'Invoices' => $found ), $host, $state );
+		return self::answer( 200, array( $credit ? 'CreditNotes' : 'Invoices' => $found ), $host, $state );
 	}
 
 	/**
@@ -342,13 +347,15 @@ final class XeroLab {
 	 * @param string $reference Its Reference.
 	 * @param string $total     Its total, e.g. 51.98.
 	 * @param string $status    Its Status, e.g. AUTHORISED or DELETED.
+	 * @param bool   $credit    Plant a credit note instead.
 	 */
-	public static function seed_invoice( string $reference, string $total, string $status = 'DRAFT' ): void {
-		$state               = self::load();
-		$number              = count( $state['invoices'] ?? array() ) + 1;
-		$state['invoices'][] = array(
+	public static function seed_invoice( string $reference, string $total, string $status = 'DRAFT', bool $credit = false ): void {
+		$state          = self::load();
+		$set            = $credit ? 'credit_notes' : 'invoices';
+		$number         = count( $state[ $set ] ?? array() ) + 1;
+		$state[ $set ][] = array(
 			'{id}'        => sprintf( 'a0000000-0000-4000-8000-%012d', $number ),
-			'{number}'    => 'INV-' . $number,
+			'{number}'    => ( $credit ? 'CN-' : 'INV-' ) . $number,
 			'{reference}' => $reference,
 			'{total}'     => number_format( (float) $total, 2, '.', '' ),
 			'{contact}'   => '',
@@ -369,6 +376,23 @@ final class XeroLab {
 				'reference' => $invoice['{reference}'],
 				'status'    => $invoice['{status}'] ?? 'DRAFT',
 				'total'     => $invoice['{total}'],
+			);
+		}
+		return $out;
+	}
+
+	/**
+	 * Every credit note the lab holds: reference, status, total.
+	 *
+	 * @return array<int, array<string, string>>
+	 */
+	public static function credit_notes_held(): array {
+		$out = array();
+		foreach ( (array) ( self::load()['credit_notes'] ?? array() ) as $note ) {
+			$out[] = array(
+				'reference' => $note['{reference}'],
+				'status'    => $note['{status}'] ?? 'DRAFT',
+				'total'     => $note['{total}'],
 			);
 		}
 		return $out;
@@ -427,10 +451,11 @@ final class XeroLab {
 	 * @param array<string,string> $invoice Placeholders.
 	 * @param string               $host    Request host.
 	 * @param array<string, mixed> $state   The lab's state.
+	 * @param bool                 $credit  The credit note fixture.
 	 * @return array<string, mixed>
 	 */
-	private static function invoice_answer( array $invoice, string $host, array $state ): array {
-		return self::from_file( 'invoice-created.json', $host, $state, $invoice );
+	private static function invoice_answer( array $invoice, string $host, array $state, bool $credit = false ): array {
+		return self::from_file( $credit ? 'creditnote-created.json' : 'invoice-created.json', $host, $state, $invoice );
 	}
 
 	/**

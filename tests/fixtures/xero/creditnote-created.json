@@ -1,0 +1,7 @@
+{
+	"code": 200,
+	"headers": { "Content-Type": "application/json" },
+	"body": {"CreditNotes":[
+		{"CreditNoteID":"{id}","CreditNoteNumber":"{number}","Reference":"{reference}","Type":"ACCRECCREDIT","Status":"{status}","Total":"{total}","Contact":{"ContactID":"{contact}"}}
+	]}
+}

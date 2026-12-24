@@ -1,12 +1,13 @@
 <?php
 /**
- * Sends waiting orders to Xero as draft invoices (SPEC F4 steps 3 to 5).
+ * Sends waiting orders and refunds to Xero as draft invoices and credit notes (SPEC F4 steps 3 to 5).
  *
  * @package Performant\AccountingSync
  */
 
 namespace Performant\AccountingSync\Jobs;
 
+use Performant\AccountingSync\Builder\CreditNoteBuilder;
 use Performant\AccountingSync\Builder\InvoiceBuilder;
 use Performant\AccountingSync\Builder\Money;
 use Performant\AccountingSync\Contacts;
@@ -154,9 +155,9 @@ final class SyncJob {
 	private static function send_one( Client $client, string $tenant, array $row, int &$calls, int &$last ): ?string {
 		$id      = (int) $row['id'];
 		$version = (int) $row['version'];
-		$order   = wc_get_order( (int) $row['order_id'] );
-		$answer  = Eligibility::order( (int) $row['order_id'] );
-		if ( 'waiting' !== $answer['status'] || ! $order instanceof \WC_Order ) {
+		$order   = self::document( $row );
+		$answer  = self::eligibility( $row, $tenant );
+		if ( 'waiting' !== $answer['status'] || ! $order ) {
 			Ledger::write( $id, $version, SyncAnswer::eligibility_changes( $answer ) );
 			return null;
 		}
@@ -166,7 +167,7 @@ final class SyncJob {
 		}
 		$row     = $first['row'];
 		$version = (int) $row['version'];
-		$contact = self::contact( $client, $tenant, $calls, $last );
+		$contact = 'refund' === $row['doc_type'] ? self::order_contact( $row ) : self::contact( $client, $tenant, $calls, $last );
 		if ( 'ok' !== $contact['kind'] ) {
 			return SyncAnswer::contact_not_ok( $contact, $row );
 		}
@@ -182,6 +183,48 @@ final class SyncJob {
 			return null;
 		}
 		return self::post( $client, $tenant, $order, $row, $version + 1, $contact_id, $calls, $last );
+	}
+
+	/**
+	 * The record's WooCommerce document: its order or its refund.
+	 *
+	 * @param array<string, mixed> $row The record.
+	 * @return \WC_Abstract_Order|null
+	 */
+	public static function document( array $row ): ?\WC_Abstract_Order {
+		$doc = wc_get_order( (int) $row['doc_id'] );
+		return ( 'refund' === $row['doc_type'] ? $doc instanceof \WC_Order_Refund : $doc instanceof \WC_Order ) ? $doc : null;
+	}
+
+	/**
+	 * The record's eligibility answer just before a send.
+	 *
+	 * @param array<string, mixed> $row    The record.
+	 * @param string               $tenant Organisation id.
+	 * @return array<string, mixed>
+	 */
+	public static function eligibility( array $row, string $tenant ): array {
+		return 'refund' === $row['doc_type'] ? Eligibility::refund( (int) $row['doc_id'], $tenant ) : Eligibility::order( (int) $row['doc_id'] );
+	}
+
+	/**
+	 * A refund's contact: the one stored on its order's record, no call (F6).
+	 *
+	 * @param array<string, mixed> $row The refund's record.
+	 * @return array<string, mixed>
+	 */
+	private static function order_contact( array $row ): array {
+		$order = Ledger::find( (string) $row['tenant_id'], 'order', (int) $row['order_id'] );
+		if ( ! $order || '' === (string) $order['xero_contact_id'] ) {
+			return array(
+				'kind'    => 'failed',
+				'message' => "Its order's Xero contact is not recorded. Press Look again on the order, then Retry.",
+			);
+		}
+		return array(
+			'kind'       => 'ok',
+			'contact_id' => (string) $order['xero_contact_id'],
+		);
 	}
 
 	/**
@@ -211,7 +254,7 @@ final class SyncJob {
 	 *
 	 * @param Client               $client     Client.
 	 * @param string               $tenant     Organisation id.
-	 * @param \WC_Order            $order      The order.
+	 * @param \WC_Abstract_Order   $order      The order or refund.
 	 * @param array<string, mixed> $row        The record.
 	 * @param int                  $version    Version after `sending`.
 	 * @param string               $contact_id Xero contact id.
@@ -219,15 +262,16 @@ final class SyncJob {
 	 * @param int                  $last       Time of the last call (updated).
 	 * @return string|null Why the batch must stop, or null.
 	 */
-	public static function post( Client $client, string $tenant, \WC_Order $order, array $row, int $version, string $contact_id, int &$calls, int &$last ): ?string {
+	public static function post( Client $client, string $tenant, \WC_Abstract_Order $order, array $row, int $version, string $contact_id, int &$calls, int &$last ): ?string {
 		$id = (int) $row['id'];
 		self::pace( $last );
 		++$calls;
-		$body            = InvoiceBuilder::build( $order )['body'];
+		$refund          = $order instanceof \WC_Order_Refund;
+		$body            = self::body_for( $order );
 		$body['Contact'] = array( 'ContactID' => $contact_id );
-		$key             = sprintf( 'perfacct-%s-%s-o-%d-%d', (string) get_option( 'perfacct_site_key', '' ), substr( $tenant, 0, 8 ), (int) $row['order_id'], (int) $row['attempt'] );
+		$key             = sprintf( 'perfacct-%s-%s-%s-%d-%d', (string) get_option( 'perfacct_site_key', '' ), substr( $tenant, 0, 8 ), $refund ? 'r' : 'o', (int) $row['doc_id'], (int) $row['attempt'] );
 		$result          = $client->post(
-			'/api.xro/2.0/Invoices',
+			$refund ? '/api.xro/2.0/CreditNotes' : '/api.xro/2.0/Invoices',
 			$body,
 			InvoiceBuilder::QUERY,
 			array(
@@ -236,6 +280,19 @@ final class SyncJob {
 			)
 		);
 		return SyncAnswer::answered( $result, $row, $version, $contact_id );
+	}
+
+	/**
+	 * The create body for the document: a credit note for a refund, an invoice for an order.
+	 *
+	 * @param \WC_Abstract_Order $doc The order or refund.
+	 * @return array<string, mixed>
+	 */
+	private static function body_for( \WC_Abstract_Order $doc ): array {
+		if ( $doc instanceof \WC_Order_Refund ) {
+			return CreditNoteBuilder::build( $doc )['body'];
+		}
+		return $doc instanceof \WC_Order ? InvoiceBuilder::build( $doc )['body'] : array();
 	}
 
 	/**

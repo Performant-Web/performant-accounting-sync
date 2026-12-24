@@ -15,8 +15,6 @@ use Performant\AccountingSync\Ledger;
  */
 final class Lookup {
 
-	private const PATH = '/api.xro/2.0/Invoices';
-
 	/**
 	 * The entry with the record's exact reference.
 	 *
@@ -61,12 +59,14 @@ final class Lookup {
 	 * @return array<string, mixed>
 	 */
 	private static function run( Client $client, array $record, string $where ): array {
-		$result = $client->get( self::PATH, array( 'where' => $where ), array( 'record' => (int) $record['id'] ) );
+		$refund = 'refund' === $record['doc_type'];
+		$list   = $refund ? 'CreditNotes' : 'Invoices';
+		$result = $client->get( '/api.xro/2.0/' . $list, array( 'where' => $where ), array( 'record' => (int) $record['id'] ) );
 		if ( 'ok' !== $result['kind'] ) {
 			return $result;
 		}
 		$live = array();
-		foreach ( (array) ( $result['data']['Invoices'] ?? array() ) as $invoice ) {
+		foreach ( (array) ( $result['data'][ $list ] ?? array() ) as $invoice ) {
 			if ( is_array( $invoice ) && ! in_array( $invoice['Status'] ?? '', array( 'DELETED', 'VOIDED' ), true ) && ! self::of_another( $invoice, $record ) ) {
 				$live[] = $invoice;
 			}
@@ -82,7 +82,7 @@ final class Lookup {
 	 * @return array<string, mixed>
 	 */
 	private static function classify( array $live, array $record ): array {
-		$suffix  = '-o' . (int) $record['doc_id'] . ']';
+		$suffix  = ( 'refund' === $record['doc_type'] ? '-r' : '-o' ) . (int) $record['doc_id'] . ']';
 		$trusted = array_values( array_filter( $live, static fn( $i ) => str_ends_with( (string) ( $i['Reference'] ?? '' ), $suffix ) ) );
 		if ( ! $live ) {
 			return array( 'kind' => 'none' );
@@ -126,8 +126,8 @@ final class Lookup {
 	 */
 	private static function entry( array $invoice ): array {
 		return array(
-			'id'         => (string) ( $invoice['InvoiceID'] ?? '' ),
-			'number'     => (string) ( $invoice['InvoiceNumber'] ?? '' ),
+			'id'         => (string) ( $invoice['InvoiceID'] ?? $invoice['CreditNoteID'] ?? '' ),
+			'number'     => (string) ( $invoice['InvoiceNumber'] ?? $invoice['CreditNoteNumber'] ?? '' ),
 			'total'      => (string) ( $invoice['Total'] ?? '0' ),
 			'status'     => (string) ( $invoice['Status'] ?? '' ),
 			'contact_id' => (string) ( $invoice['Contact']['ContactID'] ?? '' ),
