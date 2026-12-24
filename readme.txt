@@ -26,6 +26,7 @@ Xero's [terms of use](https://www.xero.com/legal/terms/) and [privacy notice](ht
 == Changelog ==
 
 = 0.1.0 =
+* In development. Refunds: a refund is recorded when it is made, waits for its order's record, and follows it.
 * In development. Refunds: the refund eligibility table decides waiting, waiting for its order, skipped or needs-attention.
 * In development. Refunds: a refund is built into the exact draft credit note (CreditNoteBuilder), ready to send.
 * In development. Recording: orders are recorded when they reach the trigger status, and changes to an order already in Xero are flagged.
