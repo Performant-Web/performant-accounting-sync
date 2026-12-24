@@ -41,6 +41,7 @@ final class Plugin {
 
 		add_action( Jobs\ScanJob::HOOK, array( Jobs\ScanJob::class, 'batch' ) );
 		add_action( Jobs\Runner::SYNC_HOOK, array( Jobs\SyncJob::class, 'run' ) );
+		add_action( Jobs\ReevaluateJob::HOOK, array( Jobs\ReevaluateJob::class, 'run' ) );
 
 		/**
 		 * Fires once the plugin has booted.

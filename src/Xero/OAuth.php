@@ -13,6 +13,8 @@ use Performant\AccountingSync\Core\Http;
 use Performant\AccountingSync\Core\Lock;
 use Performant\AccountingSync\Settings;
 use Performant\AccountingSync\Vault;
+use Performant\AccountingSync\Jobs\SyncJob;
+use Performant\AccountingSync\Ledger;
 use WP_Error;
 
 /**
@@ -151,6 +153,9 @@ final class OAuth {
 		}
 		delete_transient( 'perfacct_orgs_' . $user_id );
 		Lists::refresh( new Client( $tenant_id, array( self::class, 'access_token' ) ), $tenant_id );
+		// Every Connect: whatever is not yet in Xero is looked up there first (F4 A copied or restored site).
+		Ledger::flag_lookup_first( $tenant_id );
+		SyncJob::kick();
 		return true;
 	}
 

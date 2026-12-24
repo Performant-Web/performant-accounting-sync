@@ -190,4 +190,30 @@ class LedgerTest extends WP_UnitTestCase {
 		$this->assertSame( array( $ids[2], $ids[5], $ids[1] ), $found );
 		$this->assertCount( 2, Ledger::stale_sending( 'tenant-1', $before, 2 ) );
 	}
+
+	public function test_flag_lookup_first_changes_only_the_listed_statuses_of_the_tenant(): void {
+		$statuses = array( 'waiting', 'needs_mapping', 'needs_manual', 'needs_check', 'failed', 'skipped', 'waiting_order', 'created', 'created_mismatch', 'found_existing', 'handled', 'sending' );
+		$ids      = array();
+		foreach ( $statuses as $i => $status ) {
+			$row            = $this->row( 2000 + $i );
+			$row['status']  = $status;
+			$ids[ $status ] = Ledger::insert( $row )['id'];
+			$this->assertTrue( Ledger::write( $ids[ $status ], 0, array( 'label_checked' => 1 ) ) );
+		}
+		$other              = $this->row( 3000 );
+		$other['tenant_id'] = 'tenant-2';
+		$other_id           = Ledger::insert( $other )['id'];
+
+		$this->assertSame( 7, Ledger::flag_lookup_first( 'tenant-1' ) );
+
+		foreach ( $ids as $status => $id ) {
+			$row     = Ledger::get( $id );
+			$flagged = ! in_array( $status, array( 'created', 'created_mismatch', 'found_existing', 'handled', 'sending' ), true );
+			$this->assertSame( $flagged ? 1 : 0, (int) $row['lookup_first'], $status );
+			$this->assertSame( $flagged ? 0 : 1, (int) $row['label_checked'], $status );
+			$this->assertSame( $flagged ? 2 : 1, (int) $row['version'], $status );
+		}
+		$this->assertSame( 0, (int) Ledger::get( $other_id )['lookup_first'] );
+		$this->assertSame( 0, (int) Ledger::get( $other_id )['version'] );
+	}
 }

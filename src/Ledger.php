@@ -362,6 +362,42 @@ final class Ledger {
 	}
 
 	/**
+	 * Look every record not yet in Xero up before its send (F4 A copied or restored site). `sending` is left
+	 * out: recovery always looks it up first, and bumping its version would make the batch's answer write lose.
+	 *
+	 * @param string $tenant_id Xero tenant id.
+	 * @return int Rows changed.
+	 */
+	public static function flag_lookup_first( string $tenant_id ): int {
+		global $wpdb;
+		$old = $wpdb->suppress_errors( true );
+		$n   = $wpdb->query( $wpdb->prepare( 'UPDATE `' . Lifecycle::records_table() . "` SET lookup_first = 1, label_checked = 0, version = version + 1, updated_at = %s WHERE tenant_id = %s AND status NOT IN ('created','created_mismatch','found_existing','handled','sending')", Clock::mysql(), $tenant_id ) );
+		$wpdb->suppress_errors( $old );
+		return (int) $n;
+	}
+
+	/**
+	 * A tenant's order records in the statuses, by id after the given one.
+	 *
+	 * @param string   $tenant_id Xero tenant id.
+	 * @param string[] $statuses  Statuses.
+	 * @param int      $after     Only ids above this.
+	 * @param int      $limit     At most this many rows.
+	 * @return array<int, array<string, mixed>>
+	 */
+	public static function orders_in( string $tenant_id, array $statuses, int $after, int $limit ): array {
+		global $wpdb;
+		if ( ! $statuses ) {
+			return array();
+		}
+		$in   = implode( ',', array_map( static fn( $status ) => $wpdb->prepare( '%s', $status ), $statuses ) );
+		$old  = $wpdb->suppress_errors( true );
+		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM `' . Lifecycle::records_table() . "` WHERE tenant_id = %s AND doc_type = 'order' AND status IN ($in) AND id > %d ORDER BY id ASC LIMIT %d", $tenant_id, $after, $limit ), ARRAY_A );
+		$wpdb->suppress_errors( $old );
+		return is_array( $rows ) ? $rows : array();
+	}
+
+	/**
 	 * How many of a tenant's records have the status.
 	 *
 	 * @param string $tenant_id Xero tenant id.

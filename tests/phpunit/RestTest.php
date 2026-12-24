@@ -7,6 +7,8 @@
 
 namespace Performant\AccountingSync\Tests;
 
+use Performant\AccountingSync\Ledger;
+use Performant\AccountingSync\Lifecycle;
 use Performant\AccountingSync\Mapping;
 use Performant\AccountingSync\Settings;
 use Performant\AccountingSync\Vault;
@@ -23,7 +25,7 @@ require_once dirname( __DIR__ ) . '/fixtures/xero/XeroLab.php';
  */
 final class RestTest extends WP_UnitTestCase {
 
-	private const ROUTES = array( '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh', '/mapping', '/scan', '/settings' );
+	private const ROUTES = array( '/credentials', '/connect', '/organisation', '/disconnect', '/lists/refresh', '/mapping', '/scan', '/settings', '/check-before-sending' );
 
 	/**
 	 * The administrator's id.
@@ -289,6 +291,38 @@ final class RestTest extends WP_UnitTestCase {
 		foreach ( self::ROUTES as $path ) {
 			$this->assertSame( 403, $this->post( $path )->get_status(), $path );
 		}
+	}
+
+	public function test_check_before_sending_needs_a_connection(): void {
+		$response = $this->post( '/check-before-sending' );
+		$this->assertSame( 409, $response->get_status() );
+		$this->assertSame( 'perfacct_not_connected', $this->code( $response ) );
+	}
+
+	public function test_check_before_sending_answers_the_count(): void {
+		$this->connect_through( 'one' );
+		Lifecycle::install();
+		$tenant = OAuth::tenant()['id'];
+		foreach ( array( 'waiting', 'failed', 'created' ) as $i => $status ) {
+			Ledger::insert(
+				array(
+					'tenant_id'  => $tenant,
+					'doc_type'   => 'order',
+					'doc_id'     => 5000 + $i,
+					'order_id'   => 5000 + $i,
+					'doc_number' => (string) ( 5000 + $i ),
+					'doc_date'   => '2026-01-01 00:00:00',
+					'wc_total'   => '10.00',
+					'currency'   => 'GBP',
+					'reference'  => 'WC-' . ( 5000 + $i ),
+					'status'     => $status,
+				)
+			);
+		}
+		$response = $this->post( '/check-before-sending' );
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertSame( 2, $response->get_data()['flagged'] );
+		$this->assertSame( '2 documents will be checked in Xero before they are sent.', $response->get_data()['message'] );
 	}
 
 	/**

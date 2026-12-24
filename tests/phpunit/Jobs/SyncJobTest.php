@@ -10,6 +10,7 @@ namespace Performant\AccountingSync\Tests\Jobs;
 use Performant\AccountingSync\Contacts;
 use Performant\AccountingSync\Core\Clock;
 use Performant\AccountingSync\Core\Lock;
+use Performant\AccountingSync\Jobs\ReevaluateJob;
 use Performant\AccountingSync\Jobs\Runner;
 use Performant\AccountingSync\Jobs\SyncJob;
 use Performant\AccountingSync\Ledger;
@@ -62,6 +63,8 @@ final class SyncJobTest extends WP_UnitTestCase {
 		OAuth::save_credentials( XeroLab::CLIENT_ID, XeroLab::CLIENT_SECRET );
 		OAuth::authorize_url( 1 );
 		OAuth::callback( array( 'state' => (string) get_transient( 'perfacct_oauth_1' ) ), 1 );
+		// Connect kicks a run; each test starts with none pending.
+		as_unschedule_all_actions( Runner::SYNC_HOOK, array(), Runner::GROUP );
 		Settings::update(
 			array(
 				'trigger_status'   => 'completed',
@@ -84,6 +87,9 @@ final class SyncJobTest extends WP_UnitTestCase {
 		Clock::reset();
 		Lock::release( 'sync' );
 		as_unschedule_all_actions( Runner::SYNC_HOOK, array(), Runner::GROUP );
+		as_unschedule_all_actions( ReevaluateJob::HOOK, array(), Runner::GROUP );
+		Runner::set_progress( 'reevaluate', null );
+		wp_set_current_user( 0 );
 		remove_all_actions( 'perfacct_entry_created' );
 		remove_all_actions( 'perfacct_send_failed' );
 		remove_all_filters( 'pre_http_request' );
@@ -542,5 +548,179 @@ final class SyncJobTest extends WP_UnitTestCase {
 			$this->assertContains( $r['method'], array( 'GET', 'POST' ) );
 			$this->assertDoesNotMatchRegularExpression( '#Invoices/#', $r['path'] );
 		}
+	}
+
+	/**
+	 * POST a route as an administrator.
+	 *
+	 * @param string               $path Route path.
+	 * @param array<string, mixed> $body JSON body.
+	 */
+	private function rest( string $path, array $body = array() ): \WP_REST_Response {
+		if ( 0 === get_current_user_id() ) {
+			$admin = self::factory()->user->create( array( 'role' => 'administrator' ) );
+			get_user_by( 'id', $admin )->add_cap( 'manage_woocommerce' );
+			if ( is_multisite() ) {
+				grant_super_admin( $admin );
+			}
+			wp_set_current_user( $admin );
+		}
+		$request = new \WP_REST_Request( 'POST', '/performant-accounting/v1' . $path );
+		$request->set_header( 'Content-Type', 'application/json' );
+		$request->set_body( (string) wp_json_encode( $body ) );
+		return rest_do_request( $request );
+	}
+
+	/**
+	 * A record in the status, for the order.
+	 *
+	 * @param int    $order_id Order id.
+	 * @param int    $doc_id   Record's document id.
+	 * @param string $status   Status.
+	 */
+	private function record( int $order_id, int $doc_id, string $status ): int {
+		return (int) Ledger::insert(
+			array(
+				'tenant_id'  => XeroLab::TENANT_ONE,
+				'doc_type'   => 'order',
+				'doc_id'     => $doc_id,
+				'order_id'   => $order_id,
+				'doc_number' => (string) $doc_id,
+				'doc_date'   => '2026-01-01 00:00:00',
+				'wc_total'   => '51.9800',
+				'currency'   => 'CAD',
+				'reference'  => 'WC-' . $doc_id,
+				'status'     => $status,
+				'reason'     => null,
+			)
+		)['id'];
+	}
+
+	public function test_each_owner_event_schedules_one_run_a_minute_later(): void {
+		$order  = $this->waiting()[1];
+		$events = array(
+			'sync-on'              => fn() => $this->rest( '/sync-on' ),
+			'confirm'              => fn() => $this->rest( '/confirm', array( 'order' => $order->get_id() ) ),
+			'connect'              => static function () {
+				OAuth::disconnect();
+				OAuth::save_credentials( XeroLab::CLIENT_ID, XeroLab::CLIENT_SECRET );
+				OAuth::authorize_url( 1 );
+				OAuth::callback( array( 'state' => (string) get_transient( 'perfacct_oauth_1' ) ), 1 );
+			},
+			'lists/refresh'        => fn() => $this->rest( '/lists/refresh' ),
+			'check-before-sending' => fn() => $this->rest( '/check-before-sending' ),
+		);
+		foreach ( $events as $name => $event ) {
+			as_unschedule_all_actions( Runner::SYNC_HOOK, array(), Runner::GROUP );
+			$event();
+			$this->assertSame( 1, $this->pending_count(), $name );
+			$this->assertEqualsWithDelta( Clock::now() + 60, (int) $this->next_action(), 2, $name );
+			$event();
+			$this->assertSame( 1, $this->pending_count(), $name . ' twice' );
+		}
+	}
+
+	public function test_switching_on_after_the_address_changed_looks_everything_up_first(): void {
+		$order    = $this->waiting()[1];
+		$statuses = array( 'waiting', 'needs_mapping', 'failed', 'needs_check', 'created', 'created_mismatch', 'found_existing', 'handled', 'sending' );
+		$ids      = array();
+		foreach ( $statuses as $i => $status ) {
+			$ids[ $status ] = $this->record( $order->get_id(), 7000 + $i, $status );
+		}
+		Settings::set_sync_on( false );
+		Settings::update_state(
+			array(
+				'siteurl'            => 'http://old.example',
+				'address_changed_at' => Clock::mysql(),
+			)
+		);
+
+		$this->assertSame( 200, $this->rest( '/sync-on' )->get_status() );
+
+		foreach ( $ids as $status => $id ) {
+			$expected = in_array( $status, array( 'created', 'created_mismatch', 'found_existing', 'handled', 'sending' ), true ) ? 0 : 1;
+			$this->assertSame( $expected, (int) Ledger::get( $id )['lookup_first'], $status );
+		}
+		$state = Settings::state();
+		$this->assertSame( get_option( 'siteurl' ), $state['siteurl'] );
+		$this->assertEmpty( $state['address_changed_at'] ?? null );
+	}
+
+	public function test_a_restored_database_sends_nothing_twice_after_check_before_sending(): void {
+		global $wpdb;
+		$sent    = $this->waiting()[0];
+		$retried = $this->waiting( '2026-01-02 00:00:00' )[0];
+		Ledger::write( $retried, (int) Ledger::get( $retried )['version'], array( 'status' => 'failed' ) );
+		$table  = Lifecycle::records_table();
+		$backup = $wpdb->get_results( "SELECT * FROM `{$table}`", ARRAY_A );
+
+		SyncJob::batch();
+		$this->assertSame( 'created', $this->status( $sent ) );
+		Ledger::write( $retried, (int) Ledger::get( $retried )['version'], array( 'status' => 'waiting' ) );
+		SyncJob::batch();
+		$this->assertSame( 'created', $this->status( $retried ) );
+		$this->assertCount( 2, $this->invoice_posts() );
+
+		$wpdb->query( "DELETE FROM `{$table}`" );
+		foreach ( $backup as $row ) {
+			$wpdb->insert( $table, $row );
+		}
+		$this->assertSame( 200, $this->rest( '/check-before-sending' )->get_status() );
+
+		SyncJob::batch();
+		$this->assertCount( 2, $this->invoice_posts() );
+		$this->assertNotSame( 'waiting', $this->status( $sent ) );
+		// Retry at attempt 2: by Ledger::write until the Reconciliation actions land.
+		$row = Ledger::get( $retried );
+		$this->assertSame( 'failed', $row['status'] );
+		Ledger::write(
+			$retried,
+			(int) $row['version'],
+			array(
+				'status'  => 'waiting',
+				'attempt' => 2,
+			)
+		);
+		SyncJob::batch();
+		$this->assertCount( 2, $this->invoice_posts() );
+		$this->assertNotSame( 'waiting', $this->status( $retried ) );
+	}
+
+	public function test_saving_the_mapping_re_evaluates_needs_mapping_records(): void {
+		$order = $this->waiting()[1];
+		Settings::update( array( 'tax_map' => array() ) );
+		$ids = array();
+		for ( $i = 0; $i < 3; $i++ ) {
+			$ids[] = $this->record( $order->get_id(), 8000 + $i, 'needs_mapping' );
+		}
+		$this->assertSame( 200, $this->rest( '/mapping', array( 'tax_map' => array( '4' => 'OUTPUT' ) ) )->get_status() );
+		$this->assertSame( 0, $this->pending_count() );
+		$this->assertTrue( Runner::pending( ReevaluateJob::HOOK ) );
+
+		ReevaluateJob::batch();
+
+		foreach ( $ids as $id ) {
+			$this->assertSame( 'waiting', $this->status( $id ) );
+		}
+		$this->assertSame( 1, $this->pending_count() );
+	}
+
+	public function test_re_evaluation_runs_in_batches_of_200(): void {
+		$order = $this->waiting()[1];
+		Settings::update( array( 'tax_map' => array() ) );
+		for ( $i = 0; $i < 450; $i++ ) {
+			$this->record( $order->get_id(), 9000 + $i, 'needs_mapping' );
+		}
+		$this->rest( '/mapping', array( 'tax_map' => array( '4' => 'OUTPUT' ) ) );
+
+		$reads = array();
+		$more  = Runner::pending( ReevaluateJob::HOOK );
+		for ( $i = 0; $i < 10 && $more; $i++ ) {
+			as_unschedule_all_actions( ReevaluateJob::HOOK, array(), Runner::GROUP );
+			$reads[] = ReevaluateJob::batch();
+			$more    = Runner::pending( ReevaluateJob::HOOK );
+		}
+		$this->assertSame( array( 200, 200, 50 ), $reads );
+		$this->assertSame( 0, Ledger::count_status( XeroLab::TENANT_ONE, 'needs_mapping' ) );
 	}
 }

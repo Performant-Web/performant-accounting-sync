@@ -51,6 +51,12 @@
 		window.wp
 			.apiFetch( { path: NAMESPACE + route, method, data } )
 			.then( ( response ) => {
+				const result = element.getAttribute( 'data-perfacct-result' );
+				if ( result && response && response.message ) {
+					element.removeAttribute( 'aria-busy' );
+					document.getElementById( result ).textContent = response.message;
+					return;
+				}
 				if ( response && response.url ) {
 					window.location.href = response.url;
 					return;

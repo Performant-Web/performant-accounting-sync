@@ -74,7 +74,12 @@ final class Lifecycle {
 	 * The activation steps for the current site. A failure is not fatal: ensure() tries again.
 	 */
 	public static function activate_site(): void {
+		$reactivated = false !== get_option( 'perfacct_db_version', false );
 		self::install();
+		// Reactivation (§14): records may be waiting from before.
+		if ( $reactivated && function_exists( 'as_schedule_single_action' ) && did_action( 'action_scheduler_init' ) ) {
+			Jobs\SyncJob::kick();
+		}
 		if ( false === get_option( 'perfacct_site_key', false ) ) {
 			add_option( 'perfacct_site_key', substr( hash( 'sha256', (string) get_option( 'siteurl' ) ), 0, 8 ), '', false );
 		}

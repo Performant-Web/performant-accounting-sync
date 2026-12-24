@@ -193,4 +193,15 @@ final class SettingsTabTest extends WP_UnitTestCase {
 			$this->assertStringContainsString( $needle, $html );
 		}
 	}
+
+	public function test_the_tab_shows_check_before_sending_and_its_help(): void {
+		$_GET['tab'] = 'settings';
+		ob_start();
+		Screen::render();
+		$html = (string) ob_get_clean();
+		unset( $_GET['tab'] );
+		$this->assertStringContainsString( 'data-perfacct-action="POST /check-before-sending"', $html );
+		$this->assertStringContainsString( '>Check before sending</button>', $html );
+		$this->assertStringContainsString( 'After restoring a database backup, press this: every document not yet in Xero is looked up there before it is sent.', $html );
+	}
 }
