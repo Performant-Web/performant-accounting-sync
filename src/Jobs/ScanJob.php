@@ -47,7 +47,22 @@ final class ScanJob {
 			)
 		);
 		Runner::schedule( self::HOOK, 0 );
+		if ( ! Runner::pending( self::HOOK ) ) {
+			self::fail_unscheduled( Runner::progress( 'scan' ) );
+			return false;
+		}
 		return true;
+	}
+
+	/**
+	 * A scan must never sit in running with nothing to run it: mark it failed and log it once.
+	 *
+	 * @param array<string, mixed> $p Progress.
+	 */
+	private static function fail_unscheduled( array $p ): void {
+		Events::failure( 'scan', 'The scan could not be scheduled.' );
+		$p['status'] = 'failed';
+		Runner::set_progress( 'scan', $p );
 	}
 
 	/**
@@ -126,6 +141,9 @@ final class ScanJob {
 		}
 		Runner::set_progress( 'scan', $p );
 		Runner::schedule( self::HOOK, 0 );
+		if ( ! Runner::pending( self::HOOK ) ) {
+			self::fail_unscheduled( $p );
+		}
 	}
 
 	/**

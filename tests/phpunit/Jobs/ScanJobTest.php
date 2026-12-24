@@ -8,6 +8,7 @@
 namespace Performant\AccountingSync\Tests\Jobs;
 
 use Performant\AccountingSync\Core\Clock;
+use Performant\AccountingSync\Core\Events;
 use Performant\AccountingSync\Jobs\Runner;
 use Performant\AccountingSync\Jobs\ScanJob;
 use Performant\AccountingSync\Settings;
@@ -208,5 +209,24 @@ class ScanJobTest extends WP_UnitTestCase {
 		$sets = $this->sets();
 		$this->assertSame( 3, $sets['4']['orders'] );
 		$this->assertSame( 1, $sets['9']['orders'] );
+	}
+
+	public function test_start_leaves_exactly_one_pending_action(): void {
+		$this->assertTrue( ScanJob::start() );
+		$this->assertCount( 1, $this->scan_actions( \ActionScheduler_Store::STATUS_PENDING ) );
+	}
+
+	public function test_start_fails_when_no_action_is_stored(): void {
+		Events::clear();
+		add_filter( 'pre_as_schedule_single_action', '__return_zero' );
+		$this->assertFalse( ScanJob::start() );
+		remove_filter( 'pre_as_schedule_single_action', '__return_zero' );
+
+		$this->assertSame( 'failed', Runner::progress( 'scan' )['status'] );
+		$lines = array_filter(
+			Events::lines(),
+			static fn( $l ) => 'scan' === ( $l['type'] ?? '' )
+		);
+		$this->assertCount( 1, $lines );
 	}
 }
