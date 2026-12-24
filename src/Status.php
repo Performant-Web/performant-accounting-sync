@@ -151,8 +151,8 @@ final class Status {
 		if ( $capped > 0 ) {
 			// Documents, not records: shown as its own kind, not added to the total.
 			$parts[] = array(
-				/* translators: %d: number of documents. */
-				'text' => sprintf( __( '%d without a saved contact', 'performant-accounting-sync-for-woocommerce' ), $capped ),
+				/* translators: %d: number of orders. */
+				'text' => sprintf( _n( '%d order used the shared contact because the contacts list is full', '%d orders used the shared contact because the contacts list is full', $capped, 'performant-accounting-sync-for-woocommerce' ), $capped ),
 				'url'  => '',
 			);
 		}

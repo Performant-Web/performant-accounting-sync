@@ -108,6 +108,17 @@ final class SettingsTabTest extends WP_UnitTestCase {
 		$this->assertSame( $this->days_ago( 30 ), Settings::get()['start_date'] );
 	}
 
+	public function test_contact_mode_saves_and_clears_the_confirmation_and_bogus_is_refused(): void {
+		$this->confirm();
+		$res = $this->post( array( 'contact_mode' => 'per_customer' ) );
+		$this->assertSame( 200, $res->get_status() );
+		$this->assertSame( 'per_customer', Settings::get()['contact_mode'] );
+		$this->assertSame( '', Settings::get()['confirmed_hash'] );
+		$bad = $this->post( array( 'contact_mode' => 'bogus' ) );
+		$this->assertSame( 400, $bad->get_status() );
+		$this->assertSame( 'contact_mode', $this->field( $bad ) );
+	}
+
 	public function test_a_future_start_date_is_refused(): void {
 		$bad = $this->post( array( 'start_date' => $this->days_ago( -1 ) ) );
 		$this->assertSame( 400, $bad->get_status() );

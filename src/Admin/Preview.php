@@ -165,14 +165,17 @@ final class Preview {
 	}
 
 	/**
-	 * SPEC §13's table, shared-contact column.
+	 * SPEC §13's table, for the chosen contact mode.
 	 *
 	 * @return array{sent:string[],never:string[]}
 	 */
 	public static function fields(): array {
+		$contact = Contacts::per_customer()
+			? __( "Contact, on the customer's first order: billing name or company, first and last name, email, billing address", 'performant-accounting-sync-for-woocommerce' )
+			: __( "Contact: the shared contact's name, once", 'performant-accounting-sync-for-woocommerce' );
 		return array(
 			'sent'  => array(
-				__( "Contact: the shared contact's name, once", 'performant-accounting-sync-for-woocommerce' ),
+				$contact,
 				__( 'Each invoice: reference (order number), date, currency, line descriptions (product names, SKUs, variation attributes, shipping method, fee names), quantities, amounts, account codes, tax rates and tax amounts', 'performant-accounting-sync-for-woocommerce' ),
 			),
 			'never' => array(

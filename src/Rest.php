@@ -105,6 +105,7 @@ final class Rest {
 				'trigger_status'      => $text,
 				'start_date'          => $text,
 				'shared_contact_name' => $text,
+				'contact_mode'        => $text,
 				'keep_data'           => array( 'type' => array( 'string', 'boolean' ) ),
 			)
 		);
@@ -315,7 +316,7 @@ final class Rest {
 	 */
 	public static function save_settings( WP_REST_Request $request ) {
 		$input = array();
-		foreach ( array( 'trigger_status', 'start_date', 'shared_contact_name', 'keep_data' ) as $key ) {
+		foreach ( array( 'trigger_status', 'start_date', 'shared_contact_name', 'contact_mode', 'keep_data' ) as $key ) {
 			if ( null !== $request->get_param( $key ) ) {
 				$input[ $key ] = $request->get_param( $key );
 			}

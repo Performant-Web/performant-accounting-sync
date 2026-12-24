@@ -7,6 +7,7 @@
 
 namespace Performant\AccountingSync;
 
+use Performant\AccountingSync\Builder\CustomerContact;
 use Performant\AccountingSync\Core\Events;
 use Performant\AccountingSync\Xero\Client;
 use WC_Order;
@@ -14,7 +15,7 @@ use WC_Order;
 // phpcs:disable WordPress.DB.DirectDatabaseQuery -- Our own table, the map of contacts (SPEC §9).
 
 /**
- * Resolves the shared contact through the map, a lookup or one create. The only code that writes
+ * Resolves the shared or a customer's contact through the map, a lookup or one create. The only code that writes
  * or deletes map rows. What a result does to a record belongs to the sync job.
  */
 final class Contacts {
@@ -32,13 +33,79 @@ final class Contacts {
 	}
 
 	/**
-	 * The contact name the preview shows. Per-customer mode arrives in milestone 4.
+	 * The contact name the preview shows: the shared name, or the customer's (F3 rule 6).
 	 *
 	 * @param WC_Order $order The order.
 	 */
 	public static function preview_name( WC_Order $order ): string {
-		unset( $order );
-		return self::shared_name();
+		if ( 'per_customer' !== Settings::get()['contact_mode'] || '' === CustomerContact::email( $order ) ) {
+			return self::shared_name();
+		}
+		return CustomerContact::name( $order );
+	}
+
+	/**
+	 * The map's answer for this order's own contact, or '' (no map row, shared mode, or no billing email).
+	 *
+	 * @param string   $tenant_id Organisation id.
+	 * @param WC_Order $order     The order.
+	 */
+	public static function customer_mapped( string $tenant_id, WC_Order $order ): string {
+		$email = CustomerContact::email( $order );
+		return '' === $email ? '' : self::mapped( $tenant_id, self::email_hash( $email ) );
+	}
+
+	/**
+	 * Whether the Settings choice is a contact per customer.
+	 */
+	public static function per_customer(): bool {
+		return 'per_customer' === Settings::get()['contact_mode'];
+	}
+
+	/**
+	 * A customer's contact id (F4 step 3): the map, else a lookup by email, else a keyed create.
+	 * At the cap, or without a billing email, the shared contact is used and counted.
+	 *
+	 * @param Client   $client    Client for the tenant.
+	 * @param string   $tenant_id Organisation id.
+	 * @param WC_Order $order     The order.
+	 * @return array<string, mixed> ok (contact_id), failed (message), or the client's own kind.
+	 */
+	public static function resolve_customer( Client $client, string $tenant_id, WC_Order $order ): array {
+		$email = CustomerContact::email( $order );
+		if ( '' === $email ) {
+			return self::use_shared( $client, $tenant_id );
+		}
+		if ( ! self::table_exists() ) {
+			Events::failure( 'contacts_table', 'The contacts table is missing' );
+			return array( 'kind' => 'no_answer' );
+		}
+		$hash   = self::email_hash( $email );
+		$mapped = self::mapped( $tenant_id, $hash );
+		if ( '' !== $mapped ) {
+			return array(
+				'kind'       => 'ok',
+				'contact_id' => $mapped,
+			);
+		}
+		if ( self::customer_count( $tenant_id ) >= (int) apply_filters( 'perfacct_max_contacts', 100000 ) ) {
+			return self::use_shared( $client, $tenant_id );
+		}
+		$lookup = $client->get(
+			'/api.xro/2.0/Contacts',
+			array(
+				'where' => 'EmailAddress=="' . str_replace( '"', '\\"', $email ) . '"',
+				'order' => 'Name',
+			)
+		);
+		if ( 'ok' !== $lookup['kind'] ) {
+			return self::passed_on( $lookup );
+		}
+		$first = self::first_id( $lookup['data'] );
+		if ( '' !== $first ) {
+			return self::store( $tenant_id, $first, 0, $hash );
+		}
+		return self::create_customer( $client, $tenant_id, $order, $hash );
 	}
 
 	/**
@@ -141,15 +208,16 @@ final class Contacts {
 	 * @param string $tenant_id  Organisation id.
 	 * @param string $contact_id Xero contact id.
 	 * @param int    $by_us      1 when we created it.
+	 * @param string $hash       The email hash, or '' for the shared contact.
 	 * @return array<string, mixed>
 	 */
-	private static function store( string $tenant_id, string $contact_id, int $by_us ): array {
+	private static function store( string $tenant_id, string $contact_id, int $by_us, string $hash = self::SHARED ): array {
 		global $wpdb;
 		$wpdb->replace(
 			Lifecycle::contacts_table(),
 			array(
 				'tenant_id'       => $tenant_id,
-				'email_hash'      => self::SHARED,
+				'email_hash'      => $hash,
 				'xero_contact_id' => $contact_id,
 				'created_by_us'   => $by_us,
 				'created_at'      => gmdate( 'Y-m-d H:i:s' ),
@@ -167,14 +235,81 @@ final class Contacts {
 	 * @param string $tenant_id Organisation id.
 	 */
 	public static function shared_mapped( string $tenant_id ): string {
+		return self::mapped( $tenant_id, self::SHARED );
+	}
+
+	/**
+	 * The mapped id for an email hash, or ''.
+	 *
+	 * @param string $tenant_id Organisation id.
+	 * @param string $hash      Email hash.
+	 */
+	public static function mapped( string $tenant_id, string $hash ): string {
 		global $wpdb;
 		return (string) $wpdb->get_var(
 			$wpdb->prepare(
 				'SELECT xero_contact_id FROM %i WHERE tenant_id = %s AND email_hash = %s',
 				Lifecycle::contacts_table(),
 				$tenant_id,
-				self::SHARED
+				$hash
 			)
+		);
+	}
+
+	/**
+	 * How many customers' rows the map holds (the shared row is not counted).
+	 *
+	 * @param string $tenant_id Organisation id.
+	 */
+	private static function customer_count( string $tenant_id ): int {
+		global $wpdb;
+		return (int) $wpdb->get_var(
+			$wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE tenant_id = %s AND email_hash <> ''", Lifecycle::contacts_table(), $tenant_id )
+		);
+	}
+
+	/**
+	 * The shared contact stands in for this order's customer; the count shows on header line 8.
+	 *
+	 * @param Client $client    Client.
+	 * @param string $tenant_id Organisation id.
+	 * @return array<string, mixed>
+	 */
+	private static function use_shared( Client $client, string $tenant_id ): array {
+		$state = Settings::state();
+		Settings::update_state( array( 'contacts_capped' => (int) ( $state['contacts_capped'] ?? 0 ) + 1 ) );
+		return self::resolve_shared( $client, $tenant_id );
+	}
+
+	/**
+	 * One create, keyed by the email hash and a number; a refused name gets the email and number + 1.
+	 *
+	 * @param Client   $client    Client.
+	 * @param string   $tenant_id Organisation id.
+	 * @param WC_Order $order     The order.
+	 * @param string   $hash      Email hash.
+	 * @param int      $n         Attempt number, 1 or 2.
+	 * @return array<string, mixed>
+	 */
+	private static function create_customer( Client $client, string $tenant_id, WC_Order $order, string $hash, int $n = 1 ): array {
+		$name   = CustomerContact::name( $order );
+		$sent   = 1 === $n ? $name : mb_substr( $name, 0, 230 ) . ' (' . CustomerContact::email( $order ) . ')';
+		$key    = sprintf( 'perfacct-%s-%s-c-%s-%d', (string) get_option( 'perfacct_site_key', '' ), substr( $tenant_id, 0, 8 ), substr( $hash, 0, 16 ), $n );
+		$result = $client->post( '/api.xro/2.0/Contacts', CustomerContact::body( $order, $sent ), array(), array( 'idempotency_key' => $key ) );
+		if ( 'ok' === $result['kind'] ) {
+			$id = self::first_id( $result['data'] );
+			return '' === $id ? array( 'kind' => 'no_answer' ) : self::store( $tenant_id, $id, 1, $hash );
+		}
+		if ( 'invalid' !== $result['kind'] ) {
+			return self::passed_on( $result );
+		}
+		$message = (string) ( $result['messages'][0] ?? 'Xero refused the contact' );
+		if ( 1 === $n && preg_match( '/already|must be unique/i', $message ) ) {
+			return self::create_customer( $client, $tenant_id, $order, $hash, 2 );
+		}
+		return array(
+			'kind'    => 'failed',
+			'message' => Ledger::redact( $message, $sent ),
 		);
 	}
 

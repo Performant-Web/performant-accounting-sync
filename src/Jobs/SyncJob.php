@@ -167,7 +167,7 @@ final class SyncJob {
 		}
 		$row     = $first['row'];
 		$version = (int) $row['version'];
-		$contact = 'refund' === $row['doc_type'] ? self::order_contact( $row ) : self::contact( $client, $tenant, $calls, $last );
+		$contact = 'refund' === $row['doc_type'] ? self::order_contact( $row ) : self::contact( $client, $tenant, $order, $calls, $last );
 		if ( 'ok' !== $contact['kind'] ) {
 			return SyncAnswer::contact_not_ok( $contact, $row );
 		}
@@ -228,16 +228,18 @@ final class SyncJob {
 	}
 
 	/**
-	 * The shared contact: from the map with no call, else one paced, counted call.
+	 * The order's contact: from the map with no call, else one paced, counted call.
 	 *
-	 * @param Client $client Client.
-	 * @param string $tenant Organisation id.
-	 * @param int    $calls  Calls made so far (updated).
-	 * @param int    $last   Time of the last call (updated).
+	 * @param Client             $client Client.
+	 * @param string             $tenant Organisation id.
+	 * @param \WC_Abstract_Order $order  The order.
+	 * @param int                $calls  Calls made so far (updated).
+	 * @param int                $last   Time of the last call (updated).
 	 * @return array<string, mixed>
 	 */
-	private static function contact( Client $client, string $tenant, int &$calls, int &$last ): array {
-		$mapped = Contacts::shared_mapped( $tenant );
+	private static function contact( Client $client, string $tenant, \WC_Abstract_Order $order, int &$calls, int &$last ): array {
+		$per_customer = $order instanceof \WC_Order && Contacts::per_customer();
+		$mapped       = $per_customer ? Contacts::customer_mapped( $tenant, $order ) : Contacts::shared_mapped( $tenant );
 		if ( '' !== $mapped ) {
 			return array(
 				'kind'       => 'ok',
@@ -246,7 +248,7 @@ final class SyncJob {
 		}
 		self::pace( $last );
 		++$calls;
-		return Contacts::resolve_shared( $client, $tenant );
+		return $per_customer ? Contacts::resolve_customer( $client, $tenant, $order ) : Contacts::resolve_shared( $client, $tenant );
 	}
 
 	/**

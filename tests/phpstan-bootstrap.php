@@ -236,6 +236,16 @@ if ( ! class_exists( 'WC_Order_Item' ) ) {
 			return '';
 		}
 
+		/**
+		 * One address of the order.
+		 *
+		 * @param string $type billing or shipping.
+		 * @return array<string, string>
+		 */
+		public function get_address( $type = 'billing' ) {
+			return array();
+		}
+
 	}
 
 	class WC_Tax {
