@@ -308,6 +308,15 @@ final class RestTest extends WP_UnitTestCase {
 		}
 	}
 
+	public function test_record_actions_refuse_a_subscriber_and_a_logged_out_caller(): void {
+		foreach ( array( 'retry', 'look-again', 'send-anyway', 'handled', 'resolve' ) as $action ) {
+			wp_set_current_user( self::factory()->user->create( array( 'role' => 'subscriber' ) ) );
+			$this->assertSame( 403, $this->post( "/records/1/{$action}", array( 'version' => 0 ) )->get_status() );
+			wp_set_current_user( 0 );
+			$this->assertSame( 401, $this->post( "/records/1/{$action}", array( 'version' => 0 ) )->get_status() );
+		}
+	}
+
 	public function test_check_before_sending_needs_a_connection(): void {
 		$response = $this->post( '/check-before-sending' );
 		$this->assertSame( 409, $response->get_status() );

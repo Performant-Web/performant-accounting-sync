@@ -13,7 +13,15 @@
 	}
 	const errorBox = root.querySelector( '[data-perfacct-error]' );
 
-	function showError( message ) {
+	function showError( message, element ) {
+		// A row's own message shows in its row.
+		const cell = element && element.closest( '[data-perfacct-actions]' );
+		const inRow = cell && cell.querySelector( '[data-perfacct-row-error]' );
+		if ( inRow ) {
+			inRow.textContent = message;
+			inRow.hidden = false;
+			return;
+		}
 		if ( ! errorBox ) {
 			return;
 		}
@@ -43,6 +51,10 @@
 		if ( confirmText && ! window.confirm( confirmText ) ) {
 			return;
 		}
+		const version = element.getAttribute( 'data-perfacct-version' );
+		if ( null !== version ) {
+			data = { version: parseInt( version, 10 ) };
+		}
 		const order = element.getAttribute( 'data-perfacct-order' );
 		if ( order ) {
 			data = { order: parseInt( order, 10 ) };
@@ -51,6 +63,11 @@
 		window.wp
 			.apiFetch( { path: NAMESPACE + route, method, data } )
 			.then( ( response ) => {
+				if ( response && response.notice ) {
+					element.removeAttribute( 'aria-busy' );
+					showError( response.notice, element );
+					return;
+				}
 				const result = element.getAttribute( 'data-perfacct-result' );
 				if ( result && response && response.message ) {
 					element.removeAttribute( 'aria-busy' );
@@ -71,7 +88,7 @@
 			} )
 			.catch( ( error ) => {
 				element.removeAttribute( 'aria-busy' );
-				showError( ( error && error.message ) || 'Something went wrong.' );
+				showError( ( error && error.message ) || 'Something went wrong.', element );
 			} );
 	}
 

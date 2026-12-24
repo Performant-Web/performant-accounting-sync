@@ -37,5 +37,12 @@ test.describe( 'Reconciliation tab', () => {
 		await page.locator( '[data-perfacct-attention] a', { hasText: 'Failed' } ).click();
 		await expect( page.locator( '[data-perfacct-record]' ) ).toHaveCount( 1 );
 		await expect( page.locator( '[data-perfacct-record]' ) ).toContainText( "Account code '999' is not a valid code" );
+
+		// Retry puts the failed row back to waiting (F5 row actions).
+		await page.locator( '[data-perfacct-record] button', { hasText: 'Retry' } ).click();
+		// The tab is filtered to failed, so the row leaves it when the page reloads.
+		await expect( page.locator( '[data-perfacct-record]' ) ).toHaveCount( 0 );
+		await page.goto( OUR_SCREEN );
+		await expect( page.locator( '[data-perfacct-record]', { hasText: '900002' } ) ).toContainText( 'Waiting' );
 	} );
 } );

@@ -33,6 +33,7 @@ Press Check before sending on the Settings tab.
 == Changelog ==
 
 = 0.1.0 =
+* In development. Reconciliation row actions: Retry, Look again, Send anyway, Mark handled, Mark resolved and a Preview link; REST `POST /records/<id>/retry`, `look-again`, `send-anyway`, `handled` and `resolve`.
 * In development. The Reconciliation tab (the first tab): counts per status for a period, a filtered list of records with Xero's own message, and the status header's lines for the daily limit, a full ledger, records that need attention, and sending; REST `GET /records`.
 * In development. Starting a send: switching syncing on, confirming a preview, connecting, Refresh from Xero and reactivating start a run a minute later; saving the mapping or refreshing re-evaluates orders that needed mapping or attention; Check before sending on the Settings tab (REST `POST /check-before-sending`) makes every document not yet in Xero be looked up there first, as connecting and switching on again after a site address change do.
 * In development. Refunds: a refund is recorded when it is made, waits for its order's record, and follows it.
