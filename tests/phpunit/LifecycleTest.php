@@ -288,7 +288,7 @@ class LifecycleTest extends WP_UnitTestCase {
 	}
 
 	public function test_the_deactivation_hook_is_registered_for_lifecycle_deactivate() {
-		// Core's deactivate_plugins() passes $network_deactivating to this action.
+		// Core's deactivate_plugins() (wp-admin/includes/plugin.php:832) passes $network_deactivating to this action.
 		$this->assertNotFalse( has_action( 'deactivate_' . plugin_basename( PERFACCT_FILE ), array( Lifecycle::class, 'deactivate' ) ) );
 	}
 }
