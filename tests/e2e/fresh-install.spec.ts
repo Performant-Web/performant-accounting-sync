@@ -11,6 +11,8 @@ const TABS = [ 'reconciliation', 'mapping', 'connection', 'settings' ];
 const XERO_HOSTS = [ 'identity.xero.com', 'api.xero.com' ];
 const ASKS = /licen[cs]e key|api key|create an account|sign up|register|log in to (our|performant)|your email|email address|credit card|card number|upgrade to pro/i;
 
+const isXero = ( host: string ): boolean => host === 'xero.com' || host.endsWith( '.xero.com' );
+
 /** Our screen's text, without notices other plugins put into it. */
 async function ourText( page: Page ): Promise< string > {
 	return page.locator( '.wrap.perfacct' ).evaluate( ( wrap ) => {
@@ -52,7 +54,7 @@ test.describe( 'Fresh install', () => {
 
 	test( 'activating, connecting and mapping ask for nothing and create nothing', async ( { page } ) => {
 		await visitTabs( page );
-		expect( labRequests().filter( ( r ) => r.host.endsWith( 'xero.com' ) ), 'activation sends nothing to Xero' ).toEqual( [] );
+		expect( labRequests().filter( ( r ) => isXero( r.host ) ), 'activation sends nothing to Xero' ).toEqual( [] );
 
 		await connectThroughLab( page );
 
@@ -83,7 +85,7 @@ test.describe( 'Fresh install', () => {
 		await visitTabs( page );
 
 		const requests = labRequests();
-		const ours = requests.filter( ( r ) => r.host === 'xero.com' || r.host.endsWith( '.xero.com' ) );
+		const ours = requests.filter( ( r ) => isXero( r.host ) );
 		expect( ours.length, 'connecting and mapping did talk to the lab' ).toBeGreaterThan( 0 );
 		expect( [ ...new Set( ours.map( ( r ) => r.host ) ) ].filter( ( h ) => ! XERO_HOSTS.includes( h ) ), 'only Xero\'s two hosts' ).toEqual( [] );
 		const creates = ours.filter( ( r ) => r.method !== 'GET' && /\/(Invoices|CreditNotes|Contacts)\b/i.test( r.path ) );
