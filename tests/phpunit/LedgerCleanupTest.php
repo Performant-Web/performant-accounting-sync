@@ -11,14 +11,17 @@ use Performant\AccountingSync\Core\Clock;
 use Performant\AccountingSync\Ledger;
 use Performant\AccountingSync\Lifecycle;
 use Performant\AccountingSync\Settings;
-use WP_UnitTestCase;
+use Performant\AccountingSync\Tests\Builder\BuilderCase;
+use Performant\AccountingSync\Watcher;
+
+require_once __DIR__ . '/Builder/BuilderCase.php';
 
 // phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Tests use our own table.
 
 /**
  * Covers Ledger::remove_old().
  */
-final class LedgerCleanupTest extends WP_UnitTestCase {
+final class LedgerCleanupTest extends BuilderCase {
 
 	private const TENANT = 'tenant-1';
 
@@ -29,21 +32,24 @@ final class LedgerCleanupTest extends WP_UnitTestCase {
 	 */
 	private int $next = 1;
 
-	public function set_up() {
+	public function set_up(): void {
 		parent::set_up();
 		remove_filter( 'query', array( $this, '_create_temporary_tables' ) );
 		remove_filter( 'query', array( $this, '_drop_temporary_tables' ) );
+		global $wpdb;
 		$this->drop();
 		Lifecycle::install();
+		// Test writes run in a transaction that tear_down() rolls back, so orders made here do not leak.
+		$wpdb->query( 'START TRANSACTION' );
 		delete_option( Settings::OPTION );
 		Clock::reset();
 		Clock::set_offset( (int) strtotime( '2026-12-24 12:00:00 UTC' ) - time() );
 	}
 
-	public function tear_down() {
+	public function tear_down(): void {
+		parent::tear_down();
 		$this->drop();
 		Clock::reset();
-		parent::tear_down();
 	}
 
 	private function drop(): void {
@@ -148,5 +154,64 @@ final class LedgerCleanupTest extends WP_UnitTestCase {
 		$this->assertSame( 1001, $answer['count'] );
 		$this->assertSame( 0, $this->left() );
 		$this->assertSame( 2, $deletes );
+	}
+
+	/**
+	 * A refund made after the order's record was removed (SPEC F4 row 3a, F7).
+	 */
+	public function test_row_3a_refund_after_the_order_record_was_removed_needs_manual(): void {
+		$tenant = 't1';
+		Settings::update( array( 'start_date' => '2024-12-24' ) );
+		Settings::update_state(
+			array(
+				'tenant_id'   => $tenant,
+				'siteurl'     => get_option( 'siteurl' ),
+				'lists_error' => '',
+			)
+		);
+		// Sync is off while the order is made, so Watcher does not record it: the test sets up its record directly.
+		Settings::set_sync_on( false );
+		$item  = $this->product_item( 'Blue Mug', 3, '36', array( 4 => '4.68' ) );
+		$order = $this->order( array( $item ), '4.68', '40.68' );
+		$order->set_date_created( '2025-10-24 10:00:00' );
+		$order->set_status( 'completed' );
+		$order->save();
+		Watcher::forget_new();
+		Ledger::insert(
+			array(
+				'tenant_id'  => $tenant,
+				'doc_type'   => 'order',
+				'doc_id'     => $order->get_id(),
+				'order_id'   => $order->get_id(),
+				'doc_number' => (string) $order->get_id(),
+				'doc_date'   => '2025-10-24 10:00:00',
+				'wc_total'   => '40.68',
+				'currency'   => 'CAD',
+				'reference'  => 'WC-' . $order->get_id(),
+				'status'     => 'created',
+			)
+		);
+		Settings::set_sync_on( true );
+		$this->assertSame( 1, Ledger::remove_old( $tenant, false )['count'] );
+		$this->assertNull( Ledger::find( $tenant, 'order', $order->get_id() ) );
+
+		$item_id = (int) array_key_first( $order->get_items() );
+		$refund  = wc_create_refund(
+			array(
+				'order_id'   => $order->get_id(),
+				'amount'     => '40.68',
+				'line_items' => array(
+					$item_id => array(
+						'qty'          => 3,
+						'refund_total' => '36.00',
+						'refund_tax'   => array( 4 => '4.68' ),
+					),
+				),
+			)
+		);
+		$this->assertInstanceOf( \WC_Order_Refund::class, $refund );
+		$row = Ledger::find( $tenant, 'refund', $refund->get_id() );
+		$this->assertSame( array( 'needs_manual', 'order_removed' ), array( $row['status'], $row['reason'] ) );
+		$this->assertSame( 1, Ledger::count_status( $tenant, 'needs_manual' ) );
 	}
 }
