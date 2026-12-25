@@ -64,7 +64,7 @@ final class PreviewTab {
 	 */
 	private static function table( array $data ): void {
 		$entry = $data['entry'];
-		echo '<table class="widefat striped perfacct-preview" data-perfacct-preview>';
+		echo '<div class="perfacct-table-scroll"><table class="widefat striped perfacct-preview" data-perfacct-preview>';
 		$head = array(
 			__( 'Type', 'performant-accounting-sync-for-woocommerce' )      => __( 'Invoice (draft)', 'performant-accounting-sync-for-woocommerce' ),
 			__( 'Contact', 'performant-accounting-sync-for-woocommerce' )   => $entry['contact'],
@@ -85,7 +85,7 @@ final class PreviewTab {
 		}
 		echo '<tr><th scope="row">' . esc_html__( 'Entry total', 'performant-accounting-sync-for-woocommerce' ) . '</th><td colspan="6" data-perfacct-entry-total>' . esc_html( $entry['total'] ) . '</td></tr>';
 		echo '<tr><th scope="row">' . esc_html__( 'Order total', 'performant-accounting-sync-for-woocommerce' ) . '</th><td colspan="6">' . esc_html( $data['order_total'] ) . '</td></tr>';
-		echo '</table>';
+		echo '</table></div>';
 		if ( ! $data['equal'] ) {
 			echo '<p data-perfacct-differs>' . esc_html__( "The entry's total differs from the order's, so this order can't be confirmed and would need a hand entry.", 'performant-accounting-sync-for-woocommerce' ) . '</p>';
 		}

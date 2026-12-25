@@ -158,6 +158,11 @@ final class ReconciliationTabTest extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'data-perfacct-readonly', $html );
 	}
 
+	public function test_table_scrolls_inside_its_own_box_on_narrow_screens(): void {
+		$this->record( 'created', array( 'xero_number' => 'INV-1' ) );
+		$this->assertMatchesRegularExpression( '#<div class="perfacct-table-scroll"><table class="widefat striped perfacct-records"#', $this->html() );
+	}
+
 	public function test_no_records_shows_the_empty_state(): void {
 		$this->assertStringContainsString( 'Nothing recorded yet. Orders appear here when they reach Completed.', $this->html() );
 	}

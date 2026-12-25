@@ -31,3 +31,9 @@
 .perfacct [data-perfacct-scan-running] {
 	font-weight: 600;
 }
+
+/* Wide tables scroll inside their own box, so the whole page doesn't scroll sideways on a phone. */
+.perfacct .perfacct-table-scroll {
+	max-width: 100%;
+	overflow-x: auto;
+}
