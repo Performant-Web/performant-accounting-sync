@@ -88,6 +88,8 @@ test.describe( 'Secrets', () => {
 		// Connect again, then uninstall (keeping the folder, as lifecycle.spec does): both are gone again.
 		await connectThroughLab( page );
 		expect( stored( 'perfacct_credentials' ) && stored( 'perfacct_tokens' ), 'saved again' ).toBe( true );
+		// The lab uses the plugin's classes: take it out before the plugin goes.
+		stopLab();
 		await setPluginStatus( requestUtils, 'inactive' );
 		expect( wpCli( 'plugin uninstall performant-accounting-sync-for-woocommerce --skip-delete' ) ).toContain( 'Success' );
 		const left = leftovers();

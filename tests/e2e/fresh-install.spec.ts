@@ -36,8 +36,9 @@ test.describe( 'Fresh install', () => {
 		await setPluginStatus( requestUtils, 'inactive' );
 		wpCli( 'plugin uninstall performant-accounting-sync-for-woocommerce --skip-delete' );
 		wpCli( 'transient delete --all' );
-		startLab();
 		await setPluginStatus( requestUtils, 'active' );
+		// The lab uses the plugin's classes, so it goes in only once the plugin is active.
+		startLab();
 		wpCli( 'action-scheduler migrate' );
 		wpCli( `eval-file ${ ORDERS } make` );
 	} );
