@@ -205,6 +205,15 @@ final class SettingsTabTest extends WP_UnitTestCase {
 		}
 	}
 
+	public function test_the_copy_button_carries_its_translatable_copied_text(): void {
+		$_GET['tab'] = 'settings';
+		ob_start();
+		Screen::render();
+		$html = (string) ob_get_clean();
+		unset( $_GET['tab'] );
+		$this->assertStringContainsString( 'data-perfacct-copied-text="Copied."', $html );
+	}
+
 	public function test_the_tab_shows_check_before_sending_and_its_help(): void {
 		$_GET['tab'] = 'settings';
 		ob_start();

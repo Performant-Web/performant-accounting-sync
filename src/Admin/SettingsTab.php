@@ -82,7 +82,7 @@ final class SettingsTab {
 		echo '<p class="description">' . esc_html__( 'Paste this into your support request. It holds no secret, token or contact details.', 'performant-accounting-sync-for-woocommerce' ) . '</p>';
 		echo '<p><label for="perfacct-diagnostics" class="screen-reader-text">' . esc_html__( 'Diagnostics', 'performant-accounting-sync-for-woocommerce' ) . '</label>';
 		echo '<textarea id="perfacct-diagnostics" class="large-text code" rows="10" readonly>' . esc_textarea( Status::diagnostics() ) . '</textarea></p>';
-		echo '<p><button type="button" class="button" data-perfacct-copy="perfacct-diagnostics" data-perfacct-copied="perfacct-diagnostics-copied">' . esc_html__( 'Copy', 'performant-accounting-sync-for-woocommerce' ) . '</button> ';
+		echo '<p><button type="button" class="button" data-perfacct-copy="perfacct-diagnostics" data-perfacct-copied="perfacct-diagnostics-copied" data-perfacct-copied-text="' . esc_attr__( 'Copied.', 'performant-accounting-sync-for-woocommerce' ) . '">' . esc_html__( 'Copy', 'performant-accounting-sync-for-woocommerce' ) . '</button> ';
 		echo '<span id="perfacct-diagnostics-copied" role="status" aria-live="polite"></span></p>';
 	}
 

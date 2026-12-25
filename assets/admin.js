@@ -234,7 +234,7 @@
 		if ( window.navigator.clipboard && window.isSecureContext ) {
 			window.navigator.clipboard.writeText( text ).then( () => {
 				if ( done ) {
-					done.textContent = 'Copied.';
+					done.textContent = button.getAttribute( 'data-perfacct-copied-text' ) || '';
 				}
 			}, fallback );
 			return;
