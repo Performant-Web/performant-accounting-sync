@@ -8,14 +8,13 @@
 
 namespace Performant\AccountingSync\Tests;
 
-use Performant\AccountingSync\Admin\Screen;
-use Performant\AccountingSync\Cli;
 use Performant\AccountingSync\Core\Clock;
 use Performant\AccountingSync\Jobs\SyncJob;
 use Performant\AccountingSync\Ledger;
 use Performant\AccountingSync\Lifecycle;
 use Performant\AccountingSync\Mapping;
 use Performant\AccountingSync\Settings;
+use Performant\AccountingSync\Tests\Support\MultisiteSite;
 use Performant\AccountingSync\Vault;
 use Performant\AccountingSync\Xero\OAuth;
 use WP_UnitTestCase;
@@ -31,15 +30,17 @@ require_once dirname( __DIR__ ) . '/fixtures/xero/XeroLab.php';
  */
 class LifecycleMultisiteTest extends WP_UnitTestCase {
 
+	use MultisiteSite;
+
 	/**
-	 * Sites created once for the 101-site uninstall.
+	 * Sites for the 101-site uninstall.
 	 *
 	 * @var int[]
 	 */
 	private static $many = array();
 
 	/**
-	 * Paths of the requests seen.
+	 * Request paths seen.
 	 *
 	 * @var string[]
 	 */
@@ -63,11 +64,6 @@ class LifecycleMultisiteTest extends WP_UnitTestCase {
 		// The suite makes CREATE TABLE temporary; these tests need the real tables.
 		remove_filter( 'query', array( $this, '_create_temporary_tables' ) );
 		remove_filter( 'query', array( $this, '_drop_temporary_tables' ) );
-	}
-
-	private function exists( string $table ): bool {
-		global $wpdb;
-		return $table === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
 	}
 
 	public function test_a_new_site_gets_its_tables_and_deleting_it_drops_them() {
@@ -104,39 +100,6 @@ class LifecycleMultisiteTest extends WP_UnitTestCase {
 		}
 	}
 
-	/**
-	 * Run a callback on a site.
-	 *
-	 * @param int      $id Site id.
-	 * @param callable $callback Callback.
-	 * @return mixed
-	 */
-	private function on( int $id, callable $callback ) {
-		switch_to_blog( $id );
-		try {
-			return $callback();
-		} finally {
-			restore_current_blog();
-		}
-	}
-
-	private function connect_here(): void {
-		OAuth::save_credentials( XeroLab::CLIENT_ID, XeroLab::CLIENT_SECRET );
-		OAuth::authorize_url( 1 );
-		OAuth::callback( array( 'state' => (string) get_transient( 'perfacct_oauth_1' ) ), 1 );
-	}
-
-	private function log_line(): array {
-		return array(
-			'ts'      => time(),
-			'time'    => gmdate( 'Y-m-d H:i:s' ),
-			'type'    => 'kept',
-			'level'   => 'info',
-			'message' => '',
-			'context' => array(),
-		);
-	}
-
 	private function revokes(): int {
 		return count( array_filter( $this->watched, static fn( $path ) => '/connect/revocation' === $path ) );
 	}
@@ -163,13 +126,9 @@ class LifecycleMultisiteTest extends WP_UnitTestCase {
 		return false !== wp_next_scheduled( 'perfacct_sync' );
 	}
 
-	private function our_leftovers_here(): array {
-		global $wpdb;
-		$tables = $wpdb->get_col( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $wpdb->prefix . 'perfacct' ) . '%' ) );
-		$names  = $wpdb->get_col( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE '%perfacct%'" );
-		return array_merge( $tables, array_values( array_filter( $names, static fn( $n ) => false === strpos( $n, 'cron' ) ) ) );
-	}
-
+	/**
+	 * #91 criterion 1: sites are separate, and a run on one sends only its records.
+	 */
 	public function test_sites_are_separate_and_a_run_on_one_sends_only_its_records() {
 		if ( ! is_multisite() || ! class_exists( 'WC_Order' ) || ! function_exists( 'as_schedule_single_action' ) ) {
 			$this->markTestSkipped( 'Multisite with WooCommerce only.' );
@@ -253,58 +212,6 @@ class LifecycleMultisiteTest extends WP_UnitTestCase {
 		$this->assertSame( $a, get_current_blog_id() );
 		XeroLab::stop();
 		Clock::reset();
-	}
-
-	private function make_older_site(): int {
-		$id = self::factory()->blog->create();
-		$this->on(
-			$id,
-			static function () {
-				global $wpdb;
-				$wpdb->query( 'DROP TABLE IF EXISTS `' . Lifecycle::records_table() . '`' );
-				$wpdb->query( 'DROP TABLE IF EXISTS `' . Lifecycle::contacts_table() . '`' );
-				delete_option( 'perfacct_db_version' );
-			}
-		);
-		return $id;
-	}
-
-	public function test_an_older_site_gets_its_tables_from_our_screen_but_not_from_the_front_end() {
-		if ( ! is_multisite() ) {
-			$this->markTestSkipped( 'Multisite only.' );
-		}
-		$id = $this->make_older_site();
-		switch_to_blog( $id );
-		$this->go_to( home_url() );
-		$this->assertFalse( $this->exists( Lifecycle::records_table() ) );
-		$this->assertFalse( get_option( 'perfacct_db_version', false ) );
-
-		Screen::prepare();
-		$this->assertTrue( $this->exists( Lifecycle::records_table() ) );
-		$this->assertTrue( $this->exists( Lifecycle::contacts_table() ) );
-		$this->assertSame( 1, (int) get_option( 'perfacct_db_version' ) );
-		restore_current_blog();
-	}
-
-	public function test_a_cli_command_on_an_older_site_creates_the_tables_or_exits_1_with_the_error() {
-		if ( ! is_multisite() ) {
-			$this->markTestSkipped( 'Multisite only.' );
-		}
-		$id = $this->make_older_site();
-		switch_to_blog( $id );
-		$filter = static fn( $sql ) => 0 === stripos( ltrim( $sql ), 'CREATE TABLE' ) ? '' : $sql;
-		add_filter( 'query', $filter );
-		$result = Cli::status_result();
-		remove_filter( 'query', $filter );
-		$this->assertSame( 1, $result[0] );
-		$this->assertNotSame( array(), $result[1] );
-		$this->assertFalse( $this->exists( Lifecycle::records_table() ) );
-
-		$result = Cli::status_result();
-		$this->assertSame( 0, $result[0] );
-		$this->assertTrue( $this->exists( Lifecycle::records_table() ) );
-		$this->assertSame( 1, (int) get_option( 'perfacct_db_version' ) );
-		restore_current_blog();
 	}
 
 	public function test_network_deactivation_unschedules_every_site_and_keeps_their_data() {
