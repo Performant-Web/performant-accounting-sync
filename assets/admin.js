@@ -45,7 +45,7 @@
 		return data;
 	}
 
-	// After a row action: the row comes back from the route's answer, and the header line with it. No reload.
+	// After a row action: the row comes back from the route's answer, and the header with it. No reload.
 	function replaceRow( row, response ) {
 		const holder = document.createElement( 'tbody' );
 		holder.innerHTML = response.html;
@@ -58,7 +58,39 @@
 			header.textContent = response.header.text;
 			header.setAttribute( 'data-perfacct-line', response.header.line );
 			header.className = 'perfacct-header perfacct-' + response.header.colour;
+			replaceHeaderLinks( header, response.header.links );
 		}
+	}
+
+	// Same markup as Screen::render(): one link per entry with a url, plain text otherwise, joined by a middle dot.
+	function replaceHeaderLinks( header, links ) {
+		let paragraph = root.querySelector( '[data-perfacct-attention]' );
+		if ( ! links || ! links.length ) {
+			if ( paragraph ) {
+				paragraph.remove();
+			}
+			return;
+		}
+		if ( ! paragraph ) {
+			paragraph = document.createElement( 'p' );
+			paragraph.className = 'perfacct-header-links';
+			paragraph.setAttribute( 'data-perfacct-attention', '' );
+			header.after( paragraph );
+		}
+		paragraph.textContent = '';
+		links.forEach( ( link, index ) => {
+			if ( index > 0 ) {
+				paragraph.append( ' · ' );
+			}
+			if ( link.url ) {
+				const anchor = document.createElement( 'a' );
+				anchor.href = link.url;
+				anchor.textContent = link.text;
+				paragraph.append( anchor );
+			} else {
+				paragraph.append( link.text );
+			}
+		} );
 	}
 
 	function run( element, data ) {
