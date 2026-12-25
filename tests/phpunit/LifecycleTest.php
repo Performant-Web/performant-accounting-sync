@@ -8,6 +8,7 @@
 namespace Performant\AccountingSync\Tests;
 
 use Performant\AccountingSync\Lifecycle;
+use Performant\AccountingSync\Jobs\Runner;
 use Performant\AccountingSync\Settings;
 use Performant\AccountingSync\Vault;
 use Performant\AccountingSync\Xero\OAuth;
@@ -124,6 +125,21 @@ class LifecycleTest extends WP_UnitTestCase {
 		$this->assertSame( array( 'a' => 1 ), get_option( 'perfacct_settings' ) );
 		$this->assertSame( 1, (int) get_option( 'perfacct_db_version' ) );
 		$this->assertTrue( $this->table_exists( Lifecycle::records_table() ) );
+	}
+
+	public function test_reactivation_kicks_a_sync_run_and_first_activation_does_not() {
+		$this->assertGreaterThan( 0, did_action( 'action_scheduler_init' ), 'Action Scheduler is loaded in the suite' );
+		$next = static function () {
+			return as_next_scheduled_action( Runner::SYNC_HOOK, array(), Runner::GROUP );
+		};
+
+		Lifecycle::activate_site();
+		$this->assertFalse( $next(), 'a first activation has no records to pick up' );
+
+		// Reactivation (SPEC §14): the run that was waiting before must be kicked again.
+		as_unschedule_all_actions( Runner::SYNC_HOOK, array(), Runner::GROUP );
+		Lifecycle::activate_site();
+		$this->assertNotFalse( $next(), 'a reactivation kicks a sync run' );
 	}
 
 	/**
