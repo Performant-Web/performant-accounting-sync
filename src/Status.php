@@ -152,7 +152,7 @@ final class Status {
 			// Documents, not records: shown as its own kind, not added to the total.
 			$parts[] = array(
 				/* translators: %d: number of orders. */
-				'text' => sprintf( _n( '%d order used the shared contact because the contacts list is full', '%d orders used the shared contact because the contacts list is full', $capped, 'performant-accounting-sync-for-woocommerce' ), $capped ),
+				'text' => sprintf( _n( '%d order used the shared contact (contacts list full, or no billing email)', '%d orders used the shared contact (contacts list full, or no billing email)', $capped, 'performant-accounting-sync-for-woocommerce' ), $capped ),
 				'url'  => '',
 			);
 		}

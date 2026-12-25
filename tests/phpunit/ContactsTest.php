@@ -10,8 +10,12 @@ namespace Performant\AccountingSync\Tests;
 use Performant\AccountingSync\Contacts;
 use Performant\AccountingSync\Core\Events;
 use Performant\AccountingSync\Lifecycle;
+use Performant\AccountingSync\Mapping;
 use Performant\AccountingSync\Settings;
+use Performant\AccountingSync\Status;
+use Performant\AccountingSync\Vault;
 use Performant\AccountingSync\Xero\Client;
+use Performant\AccountingSync\Xero\OAuth;
 use WP_UnitTestCase;
 
 // phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared -- Tests use our own tables.
@@ -64,7 +68,9 @@ final class ContactsTest extends WP_UnitTestCase {
 		$this->made = array();
 		XeroLab::stop();
 		Events::clear();
+		Vault::forget();
 		delete_option( 'perfacct_settings' );
+		delete_option( 'perfacct_state' );
 		$this->drop();
 		parent::tear_down();
 	}
@@ -230,6 +236,54 @@ final class ContactsTest extends WP_UnitTestCase {
 		$this->assertCount( 2, $posts );
 		$this->assertStringEndsWith( '-1', $posts[0]['idempotency_key'] );
 		$this->assertStringEndsWith( '-2', $posts[1]['idempotency_key'] );
+		$this->assertSame( 'Ada Lovelace (a@example.com)', json_decode( (string) $posts[1]['json'], true )['Name'] );
+	}
+
+	public function test_a_second_order_from_the_same_email_makes_no_contact_call(): void {
+		$first = Contacts::resolve_customer( $this->client(), XeroLab::TENANT_ONE, $this->order() );
+		$seen  = count( XeroLab::requests() );
+		$again = Contacts::resolve_customer( $this->client(), XeroLab::TENANT_ONE, $this->order( 'A@Example.com' ) );
+		$this->assertSame( $first, $again );
+		$this->assertCount( $seen, XeroLab::requests() );
+	}
+
+	public function test_a_contact_found_by_email_is_mapped_with_no_create(): void {
+		$found = 'c0000000-0000-4000-8000-0000000000e1';
+		// After the lab's filter (priority 1), which logs the request and answers whatever came before.
+		add_filter(
+			'pre_http_request',
+			static function ( $pre, $args, $url ) use ( $found ) {
+				if ( ! str_contains( urldecode( (string) $url ), '/api.xro/2.0/Contacts?where=EmailAddress==' ) ) {
+					return $pre;
+				}
+				return array(
+					'headers'  => array( 'content-type' => 'application/json' ),
+					'body'     => (string) wp_json_encode( array( 'Contacts' => array( array( 'ContactID' => $found ) ) ) ),
+					'response' => array(
+						'code'    => 200,
+						'message' => 'OK',
+					),
+					'cookies'  => array(),
+					'filename' => null,
+				);
+			},
+			2,
+			3
+		);
+		$res = Contacts::resolve_customer( $this->client(), XeroLab::TENANT_ONE, $this->order() );
+		$this->assertSame( $found, $res['contact_id'] );
+		$this->assertSame( array( 'GET' ), array_column( $this->calls(), 'method' ) );
+		$rows = $this->rows();
+		$this->assertCount( 1, $rows );
+		$this->assertSame( $found, $rows[0]['xero_contact_id'] );
+		$this->assertSame( '0', $rows[0]['created_by_us'] );
+	}
+
+	public function test_the_name_filter_escapes_backslash_then_quote(): void {
+		Settings::update( array( 'shared_contact_name' => 'Web store \\ customers "A"' ) );
+		XeroLab::queue( 'contacts', array( 'none' ) );
+		Contacts::resolve_shared( $this->client(), XeroLab::TENANT_ONE );
+		$this->assertSame( 'Name=="Web store \\\\ customers \\"A\\""', $this->latest_lookup_name() );
 	}
 
 	public function test_customer_create_timeout_leaves_no_row(): void {
@@ -253,5 +307,12 @@ final class ContactsTest extends WP_UnitTestCase {
 		$this->assertSame( 'ok', $res['kind'] );
 		$this->assertSame( 1, Settings::state()['contacts_capped'] );
 		$this->assertCount( 2, $this->rows() );
+		OAuth::save_credentials( XeroLab::CLIENT_ID, XeroLab::CLIENT_SECRET );
+		OAuth::authorize_url( 1 );
+		OAuth::callback( array( 'state' => (string) get_transient( 'perfacct_oauth_1' ) ), 1 );
+		Settings::update( array( 'confirmed_hash' => Mapping::hash() ) );
+		$header = Status::header();
+		$this->assertSame( 8, $header['line'] );
+		$this->assertStringContainsString( '1 order used the shared contact (contacts list full, or no billing email)', $header['text'] );
 	}
 }

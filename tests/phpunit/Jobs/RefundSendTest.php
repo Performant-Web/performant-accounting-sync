@@ -237,6 +237,20 @@ final class RefundSendTest extends WP_UnitTestCase {
 		$this->assertCount( 1, XeroLab::credit_notes_held() );
 	}
 
+	public function test_a_per_customer_refund_uses_its_orders_contact_with_no_contact_call(): void {
+		Settings::update( array( 'contact_mode' => 'per_customer' ) );
+		Settings::update( array( 'confirmed_hash' => Mapping::hash() ) );
+		list( , $order ) = $this->sent_order();
+		$order->set_billing_email( 'a@example.com' );
+		$order->save();
+		$this->waiting_refund( $order );
+		SyncJob::batch();
+		$this->assertSame( array(), array_filter( XeroLab::requests(), static fn( $r ) => '/api.xro/2.0/Contacts' === $r['path'] ) );
+		$posts = $this->posts( 'CreditNotes' );
+		$this->assertCount( 1, $posts );
+		$this->assertSame( self::CONTACT, json_decode( $posts[0]['json'], true )['Contact']['ContactID'] );
+	}
+
 	public function test_two_refunds_of_one_order_make_two_credit_notes(): void {
 		list( , $order ) = $this->sent_order();
 		list( $a )       = $this->waiting_refund( $order );

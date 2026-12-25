@@ -515,6 +515,28 @@ final class SyncJobTest extends WP_UnitTestCase {
 		$this->assertCount( 0, $this->invoice_posts() );
 	}
 
+	public function test_a_per_customer_contact_time_out_sends_no_invoice_then_looks_up_by_email_first(): void {
+		Settings::update( array( 'contact_mode' => 'per_customer' ) );
+		Settings::update( array( 'confirmed_hash' => Mapping::hash() ) );
+		list( $id, $order ) = $this->waiting();
+		$order->set_billing_email( 'a@example.com' );
+		$order->set_billing_first_name( 'Ada' );
+		$order->save();
+		XeroLab::queue( 'contact_create', array( 'timeout' ) );
+		SyncJob::batch();
+		$this->assertCount( 0, $this->invoice_posts() );
+		$row = Ledger::get( $id );
+		$this->assertSame( 'waiting', $row['status'] );
+		$this->assertSame( '1', (string) $row['contact_fails'] );
+
+		$seen = count( XeroLab::requests() );
+		SyncJob::batch();
+		$contacts = array_values( array_filter( array_slice( XeroLab::requests(), $seen ), static fn( $r ) => '/api.xro/2.0/Contacts' === $r['path'] ) );
+		$this->assertSame( array( 'GET', 'POST' ), array_column( $contacts, 'method' ) );
+		$this->assertSame( 'EmailAddress=="a@example.com"', $contacts[0]['where'] );
+		$this->assertCount( 1, $this->invoice_posts() );
+	}
+
 	public function test_a_taken_lock_makes_no_call_and_schedules_one_run(): void {
 		$this->waiting();
 		Lock::acquire( 'sync', 600 );
