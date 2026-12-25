@@ -39,9 +39,10 @@ test.describe( 'Secrets', () => {
 	} );
 
 	test.afterAll( async ( { requestUtils } ) => {
+		// The lab first: with the plugin inactive it would stop every request.
+		stopLab();
 		await setPluginStatus( requestUtils, 'active' );
 		wpCli( `eval-file ${ ORDERS } clean` );
-		stopLab();
 		wpCli( `option delete ${ OPTIONS }` );
 		wpCli( `eval 'as_unschedule_all_actions( "", array(), "perfacct" );'` );
 	} );

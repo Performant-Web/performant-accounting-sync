@@ -44,8 +44,8 @@ test.describe( 'Fresh install', () => {
 	} );
 
 	test.afterAll( () => {
-		wpCli( `eval-file ${ ORDERS } clean` );
 		stopLab();
+		wpCli( `eval-file ${ ORDERS } clean` );
 		wpCli( 'option delete perfacct_credentials perfacct_tokens perfacct_state perfacct_cache perfacct_sync_on perfacct_settings' );
 		wpCli( `eval 'as_unschedule_all_actions( "", array(), "perfacct" );'` );
 	} );
