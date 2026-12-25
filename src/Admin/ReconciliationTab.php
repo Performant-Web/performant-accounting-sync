@@ -262,7 +262,7 @@ final class ReconciliationTab {
 	 * @param bool                             $current Whether the rows belong to the current organisation (others are read-only).
 	 */
 	private static function table( array $rows, bool $current ): void {
-		echo '<table class="widefat striped perfacct-records"><thead><tr>';
+		echo '<div class="perfacct-table-scroll"><table class="widefat striped perfacct-records"><thead><tr>';
 		foreach ( array( 'Document', 'Date', 'WooCommerce total', 'Xero number', 'Xero total', 'Status', 'Reason or Xero\'s message', 'Actions' ) as $head ) {
 			echo '<th scope="col">' . esc_html( $head ) . '</th>';
 		}
@@ -273,7 +273,7 @@ final class ReconciliationTab {
 		if ( ! $rows ) {
 			echo '<tr><td colspan="8">' . esc_html__( 'No records match.', 'performant-accounting-sync-for-woocommerce' ) . '</td></tr>';
 		}
-		echo '</tbody></table>';
+		echo '</tbody></table></div>';
 	}
 
 	/**
