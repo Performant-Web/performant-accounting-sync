@@ -45,6 +45,7 @@ Open the Settings tab, press Copy under Copy diagnostics and paste your diagnost
 == Changelog ==
 
 = 0.1.0 =
+* In development. Network deactivation unschedules our jobs on every site, and every WP-CLI command first gives an older site its tables (or stops with the error and exit code 1).
 * In development. Copy diagnostics on the Settings tab and in Site Health → Info.
 * In development. WP-CLI: `wp performant-accounting status`, `list`, `preview <order-id>`, `run` and `retry <record-id>`, with exit codes 0, 1 and 2.
 * In development. A contact per customer (Settings tab, off by default): on a customer's first order the billing name or company, email and billing address become a Xero contact, found by email first; the site keeps only a hash of the email and the contact id. At 100,000 customers, or with no billing email, an order uses the shared contact.

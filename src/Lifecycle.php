@@ -173,8 +173,15 @@ final class Lifecycle {
 
 	/**
 	 * Plugin deactivation: unschedule our hooks; keep the connection, settings and records (SPEC §14).
+	 * A network deactivation does it on every site, as their Action Scheduler queues are separate.
+	 *
+	 * @param bool $network_wide Whether deactivated for the whole network.
 	 */
-	public static function deactivate(): void {
+	public static function deactivate( $network_wide = false ): void {
+		if ( $network_wide && is_multisite() ) {
+			self::each_site( array( self::class, 'unschedule' ) );
+			return;
+		}
 		self::unschedule();
 	}
 
@@ -198,6 +205,15 @@ final class Lifecycle {
 			self::uninstall();
 			return;
 		}
+		self::each_site( array( self::class, 'uninstall' ) );
+	}
+
+	/**
+	 * Run a callback on every site of the network, 100 sites at a time.
+	 *
+	 * @param callable $callback Called with the site switched to.
+	 */
+	private static function each_site( callable $callback ): void {
 		$offset = 0;
 		$more   = false;
 		do {
@@ -210,7 +226,7 @@ final class Lifecycle {
 			);
 			foreach ( $ids as $id ) {
 				switch_to_blog( (int) $id );
-				self::uninstall();
+				$callback();
 				restore_current_blog();
 			}
 			$offset += 100;

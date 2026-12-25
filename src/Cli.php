@@ -124,11 +124,25 @@ final class Cli {
 	}
 
 	/**
+	 * Make sure this site has its tables (an older site on a network may not yet); the stop result when it can't.
+	 *
+	 * @return array{0:int,1:string[],2:array<int, array<string, mixed>>}|null
+	 */
+	private static function tables_stop(): ?array {
+		$error = Lifecycle::ensure();
+		return '' === $error ? null : array( 1, array( "The tables could not be created: {$error}" ), array() );
+	}
+
+	/**
 	 * The status command.
 	 *
 	 * @return array{0:int,1:string[],2:array<int, array<string, mixed>>}
 	 */
 	public static function status_result(): array {
+		$stop = self::tables_stop();
+		if ( $stop ) {
+			return $stop;
+		}
 		$tenant = OAuth::tenant();
 		$lines  = array();
 		if ( ! $tenant ) {
@@ -153,6 +167,10 @@ final class Cli {
 	 * @return array{0:int,1:string[],2:array<int, array<string, mixed>>}
 	 */
 	public static function list_result( array $assoc ): array {
+		$stop = self::tables_stop();
+		if ( $stop ) {
+			return $stop;
+		}
 		$status = isset( $assoc['status'] ) ? (string) $assoc['status'] : null;
 		$format = (string) ( $assoc['format'] ?? 'table' );
 		if ( null !== $status && ! in_array( $status, self::STATUSES, true ) ) {
@@ -193,6 +211,10 @@ final class Cli {
 	 * @return array{0:int,1:string[],2:array<int, array<string, mixed>>}
 	 */
 	public static function preview_result( string $order_id ): array {
+		$stop = self::tables_stop();
+		if ( $stop ) {
+			return $stop;
+		}
 		$order = ctype_digit( $order_id ) ? wc_get_order( (int) $order_id ) : false;
 		if ( ! $order instanceof \WC_Order ) {
 			return array( 2, array( "No order {$order_id}." ), array() );
@@ -222,6 +244,10 @@ final class Cli {
 	 * @return array{0:int,1:string[],2:array<int, array<string, mixed>>}
 	 */
 	public static function run_result( array $assoc ): array {
+		$stop = self::tables_stop();
+		if ( $stop ) {
+			return $stop;
+		}
 		$limit = (string) ( $assoc['limit'] ?? '20' );
 		if ( ! ctype_digit( $limit ) || (int) $limit < 1 || (int) $limit > 20 ) {
 			return array( 2, array( '--limit must be a number from 1 to 20.' ), array() );
@@ -283,6 +309,10 @@ final class Cli {
 	 * @return array{0:int,1:string[],2:array<int, array<string, mixed>>}
 	 */
 	public static function retry_result( string $record_id ): array {
+		$stop = self::tables_stop();
+		if ( $stop ) {
+			return $stop;
+		}
 		$row = ctype_digit( $record_id ) ? Ledger::get( (int) $record_id ) : null;
 		if ( ! $row ) {
 			return array( 2, array( "No record {$record_id}." ), array() );
