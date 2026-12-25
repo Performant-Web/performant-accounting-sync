@@ -44,5 +44,7 @@ test.describe( 'Reconciliation tab', () => {
 		await page.locator( '[data-perfacct-record] button', { hasText: 'Retry' } ).click();
 		await expect( page.locator( '[data-perfacct-record]', { hasText: '900002' } ) ).toContainText( 'Waiting' );
 		expect( navigations ).toBe( 0 );
+		// The header's links come from the same answer as the row, so the "Failed" link goes with the last failure.
+		await expect( page.locator( '[data-perfacct-attention]' ) ).toHaveCount( 0 );
 	} );
 } );
