@@ -369,6 +369,65 @@ final class RestTest extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Connect, then add one old record that may be removed and one that may not.
+	 */
+	private function old_records(): string {
+		$this->connect_through( 'one' );
+		Lifecycle::install();
+		$tenant = OAuth::tenant()['id'];
+		foreach ( array( 'created', 'waiting' ) as $i => $status ) {
+			Ledger::insert(
+				array(
+					'tenant_id'  => $tenant,
+					'doc_type'   => 'order',
+					'doc_id'     => 6000 + $i,
+					'order_id'   => 6000 + $i,
+					'doc_number' => (string) ( 6000 + $i ),
+					'doc_date'   => '2020-01-01 00:00:00',
+					'wc_total'   => '10.00',
+					'currency'   => 'GBP',
+					'reference'  => 'WC-' . ( 6000 + $i ),
+					'status'     => $status,
+				)
+			);
+		}
+		return $tenant;
+	}
+
+	public function test_cleanup_dry_run_answers_the_count_and_removes_nothing(): void {
+		$tenant   = $this->old_records();
+		$response = $this->post( '/records/cleanup', array( 'dry_run' => true ) );
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertSame(
+			array(
+				'count'   => 1,
+				'cutoff'  => Ledger::cutoff(),
+				'removed' => false,
+			),
+			$response->get_data()
+		);
+		$this->assertSame( 1, Ledger::count_status( $tenant, 'created' ) );
+		$this->assertSame( '', Settings::get()['removed_before'] );
+	}
+
+	public function test_cleanup_removes_the_count_and_moves_removed_before(): void {
+		$tenant   = $this->old_records();
+		$response = $this->post( '/records/cleanup' );
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertSame(
+			array(
+				'count'   => 1,
+				'cutoff'  => Ledger::cutoff(),
+				'removed' => true,
+			),
+			$response->get_data()
+		);
+		$this->assertSame( 0, Ledger::count_status( $tenant, 'created' ) );
+		$this->assertSame( 1, Ledger::count_status( $tenant, 'waiting' ) );
+		$this->assertSame( Ledger::cutoff(), Settings::get()['removed_before'] );
+	}
+
+	/**
 	 * A connected tenant's record with an entry in Xero.
 	 *
 	 * @param string $status      Record status.

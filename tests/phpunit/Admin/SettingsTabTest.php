@@ -246,20 +246,17 @@ final class SettingsTabTest extends WP_UnitTestCase {
 	}
 
 	public function test_remove_old_records_shows_the_count_or_the_no_records_text(): void {
-		global $wpdb;
 		Clock::set_offset( (int) strtotime( '2026-12-24 12:00:00 UTC' ) - time() );
-		$tenant = \Performant\AccountingSync\Xero\OAuth::tenant();
+		Vault::save_tokens( array( 'access_token' => 'a' ) );
+		Settings::update_state( array( 'tenant_id' => self::TENANT ) );
 		ob_start();
 		\Performant\AccountingSync\Admin\SettingsTab::render();
 		$html = (string) ob_get_clean();
 		$this->assertStringContainsString( 'No records are old enough to remove.', $html );
 		$this->assertStringNotContainsString( '/records/cleanup', $html );
-		if ( null === $tenant ) {
-			return;
-		}
 		\Performant\AccountingSync\Ledger::insert(
 			array(
-				'tenant_id'  => $tenant['id'],
+				'tenant_id'  => self::TENANT,
 				'doc_type'   => 'order',
 				'doc_id'     => 9,
 				'order_id'   => 9,
@@ -274,6 +271,7 @@ final class SettingsTabTest extends WP_UnitTestCase {
 		ob_start();
 		\Performant\AccountingSync\Admin\SettingsTab::render();
 		$html = (string) ob_get_clean();
-		$this->assertStringContainsString( 'data-perfacct-confirm="Remove 1 record dated before', $html );
+		$date = wp_date( (string) get_option( 'date_format' ), (int) strtotime( \Performant\AccountingSync\Ledger::cutoff() . ' UTC' ) );
+		$this->assertStringContainsString( 'data-perfacct-confirm="Remove 1 record dated before ' . esc_attr( $date ) . '?', $html );
 	}
 }
