@@ -40,4 +40,14 @@ test.describe( 'Settings tab', () => {
 		await page.goto( TAB );
 		await expect( page.locator( '#perfacct-start' ) ).toHaveValue( '' );
 	} );
+
+	test( 'shows the Copy diagnostics box and says Copied.', async ( { page, context } ) => {
+		await context.grantPermissions( [ 'clipboard-read', 'clipboard-write' ] );
+		await page.goto( TAB );
+		await expect( page.locator( '.perfacct[data-perfacct-ready]' ) ).toBeAttached();
+		await expect( page.getByRole( 'heading', { name: 'Copy diagnostics' } ) ).toBeVisible();
+		await expect( page.getByLabel( 'Diagnostics' ) ).toHaveValue( /Plugin version: / );
+		await page.getByRole( 'button', { name: 'Copy', exact: true } ).click();
+		await expect( page.getByText( 'Copied.' ) ).toBeVisible();
+	} );
 } );

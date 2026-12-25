@@ -163,7 +163,7 @@
 			form.hidden = false;
 			form.querySelector( 'input' ).focus();
 		} else if ( button.hasAttribute( 'data-perfacct-copy' ) ) {
-			copy( document.getElementById( button.getAttribute( 'data-perfacct-copy' ) ) );
+			copy( document.getElementById( button.getAttribute( 'data-perfacct-copy' ) ), button );
 		}
 	} );
 
@@ -194,12 +194,19 @@
 		selection.addRange( range );
 	}
 
-	function copy( element ) {
-		const text = element.textContent;
+	function copy( element, button ) {
+		const isField = 'value' in element;
+		const text = isField ? element.value : element.textContent;
+		const done = document.getElementById( button.getAttribute( 'data-perfacct-copied' ) || '' );
+		const fallback = () => ( isField ? element.select() : select( element ) );
 		if ( window.navigator.clipboard && window.isSecureContext ) {
-			window.navigator.clipboard.writeText( text ).catch( () => select( element ) );
+			window.navigator.clipboard.writeText( text ).then( () => {
+				if ( done ) {
+					done.textContent = 'Copied.';
+				}
+			}, fallback );
 			return;
 		}
-		select( element );
+		fallback();
 	}
 } )();

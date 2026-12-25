@@ -13,6 +13,7 @@ use Performant\AccountingSync\Jobs\Runner;
 use Performant\AccountingSync\Ledger;
 use Performant\AccountingSync\Mapping;
 use Performant\AccountingSync\Settings;
+use Performant\AccountingSync\Status;
 use Performant\AccountingSync\Xero\OAuth;
 
 /**
@@ -37,6 +38,7 @@ final class SettingsTab {
 		self::check_before_sending();
 		self::backfill();
 		self::remove_old();
+		self::diagnostics();
 	}
 
 	/**
@@ -70,6 +72,18 @@ final class SettingsTab {
 		echo '<p><button type="button" class="button" data-perfacct-action="POST /backfill">' . esc_html__( 'Find past orders and refunds', 'performant-accounting-sync-for-woocommerce' ) . '</button></p>';
 		/* translators: %s: a date. */
 		echo '<p class="description">' . esc_html( sprintf( __( 'Looks for orders and refunds since %s that have no record yet, for example from while the plugin was off.', 'performant-accounting-sync-for-woocommerce' ), $from ) ) . '</p>';
+	}
+
+	/**
+	 * The Copy diagnostics box (F7, CORE C8): a read-only text that selects without JavaScript, and a Copy button.
+	 */
+	private static function diagnostics(): void {
+		echo '<h2>' . esc_html__( 'Copy diagnostics', 'performant-accounting-sync-for-woocommerce' ) . '</h2>';
+		echo '<p class="description">' . esc_html__( 'Paste this into your support request. It holds no secret, token or contact details.', 'performant-accounting-sync-for-woocommerce' ) . '</p>';
+		echo '<p><label for="perfacct-diagnostics" class="screen-reader-text">' . esc_html__( 'Diagnostics', 'performant-accounting-sync-for-woocommerce' ) . '</label>';
+		echo '<textarea id="perfacct-diagnostics" class="large-text code" rows="10" readonly>' . esc_textarea( Status::diagnostics() ) . '</textarea></p>';
+		echo '<p><button type="button" class="button" data-perfacct-copy="perfacct-diagnostics" data-perfacct-copied="perfacct-diagnostics-copied">' . esc_html__( 'Copy', 'performant-accounting-sync-for-woocommerce' ) . '</button> ';
+		echo '<span id="perfacct-diagnostics-copied" role="status" aria-live="polite"></span></p>';
 	}
 
 	/**

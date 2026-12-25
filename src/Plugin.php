@@ -31,6 +31,7 @@ final class Plugin {
 		Lifecycle::register_hooks();
 		Watcher::register_hooks();
 		Privacy::register();
+		add_filter( 'debug_information', array( Status::class, 'site_health' ) );
 
 		// The action fires only when WooCommerce is active, at its init, which comes after plugins_loaded.
 		add_action( 'before_woocommerce_init', array( self::class, 'declare_woocommerce_compatibility' ) );

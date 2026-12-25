@@ -38,9 +38,14 @@ Orders and refunds made while the plugin was deactivated or syncing was off are 
 
 Yes: `wp performant-accounting status`, `list [--status=<status>] [--format=table|json|csv]`, `preview <order-id>`, `run [--limit=<n>]` and `retry <record-id>`. Exit 0 is success, 1 means nothing was sent (not connected, syncing off, a run in progress), 2 means a mistake in the command.
 
+= Something went wrong. What do I send you? =
+
+Open the Settings tab, press Copy under Copy diagnostics and paste your diagnostics into your support request. The same facts are in Tools → Site Health → Info. They hold no secret, token, tenant id or contact details.
+
 == Changelog ==
 
 = 0.1.0 =
+* In development. Copy diagnostics on the Settings tab and in Site Health → Info.
 * In development. WP-CLI: `wp performant-accounting status`, `list`, `preview <order-id>`, `run` and `retry <record-id>`, with exit codes 0, 1 and 2.
 * In development. A contact per customer (Settings tab, off by default): on a customer's first order the billing name or company, email and billing address become a Xero contact, found by email first; the site keeps only a hash of the email and the contact id. At 100,000 customers, or with no billing email, an order uses the shared contact.
 * In development. Remove old records (Settings tab, REST `POST /records/cleanup`): deletes, after a confirmation that gives the count, records of documents more than 13 months old that are in Xero, skipped or handled, and moves the start date forward so they can't be recorded again.
