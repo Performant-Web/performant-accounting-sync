@@ -94,7 +94,7 @@ final class Contacts {
 		$lookup = $client->get(
 			'/api.xro/2.0/Contacts',
 			array(
-				'where' => 'EmailAddress=="' . str_replace( '"', '\\"', $email ) . '"',
+				'where' => 'EmailAddress==' . self::quote( $email ),
 				'order' => 'Name',
 			)
 		);
@@ -131,7 +131,7 @@ final class Contacts {
 		$lookup = $client->get(
 			'/api.xro/2.0/Contacts',
 			array(
-				'where' => 'Name=="' . str_replace( '"', '\\"', $name ) . '"',
+				'where' => 'Name==' . self::quote( $name ),
 				'order' => 'Name',
 			)
 		);
@@ -143,6 +143,15 @@ final class Contacts {
 			return self::store( $tenant_id, $first, 0 );
 		}
 		return self::create( $client, $tenant_id, $name );
+	}
+
+	/**
+	 * A string literal for a Xero `where` filter: backslashes doubled first, then quotes escaped.
+	 *
+	 * @param string $value The value.
+	 */
+	private static function quote( string $value ): string {
+		return '"' . str_replace( array( '\\', '"' ), array( '\\\\', '\\"' ), $value ) . '"';
 	}
 
 	/**
