@@ -13,9 +13,9 @@
 		"dist": "rm -rf dist && mkdir -p dist/performant-accounting-sync-for-woocommerce && rsync -a --exclude-from=.distignore ./ dist/performant-accounting-sync-for-woocommerce/"
 	},
 	"devDependencies": {
-		"@playwright/test": "^1.65.2",
+		"@playwright/test": "^1.66.1",
 		"@wordpress/e2e-test-utils-playwright": "^3.4.0",
-		"@wordpress/env": "^12.3.0",
+		"@wordpress/env": "^12.4.1",
 		"@wordpress/scripts": "^38.0.1"
 	},
 	"overrides": {
