@@ -639,24 +639,49 @@ final class RecoveryTest extends WP_UnitTestCase {
 			$where              = 'seed 20260101 run ' . $run;
 			for ( $round = 0; $round < 3; $round++ ) {
 				$this->random_event( $order, $points, 0 === $round );
-				try {
-					SyncJob::batch();
-				} catch ( LabCrash $e ) {
-					Lock::release( 'sync' );
-				}
-				remove_all_actions( 'perfacct_entry_created' );
-				Settings::update_state( array( 'pause_until' => null ) );
-				Clock::set_offset( Clock::now() - time() + 700 );
+				$this->random_batch();
 				$this->assertLessThanOrEqual( 1, $this->live_invoices( $reference ), $where . ' round ' . $round );
 			}
+			// Lead decision on #71: assert once the ledger has settled, with at most 5 extra batches.
+			for ( $extra = 0; $extra < 5; $extra++ ) {
+				if ( 0 === $this->sending_count() ) {
+					break;
+				}
+				$this->random_batch();
+				$this->assertLessThanOrEqual( 1, $this->live_invoices( $reference ), $where . ' extra batch ' . $extra );
+			}
+			$this->assertSame( 0, $this->sending_count(), $where . ': the ledger has not settled after 5 extra batches' );
 			$status = $this->status( $id );
+			$live   = $this->live_invoices( $reference );
 			if ( in_array( $status, array( 'created', 'created_mismatch', 'found_existing' ), true ) ) {
-				$this->assertSame( 1, $this->live_invoices( $reference ), $where . ' is ' . $status );
+				$this->assertSame( 1, $live, $where . ' is ' . $status );
+			} else {
+				// #56's Decisions: anything else has no live entry, or is held for the owner to check.
+				$this->assertTrue( 0 === $live || 'needs_check' === $status, $where . ' is ' . $status . ' with ' . $live . ' live entries' );
 			}
 			$ended[ $status ] = ( $ended[ $status ] ?? 0 ) + 1;
 		}
 		$this->assertGreaterThan( 0, $ended['created'] ?? 0, 'no run ended created: ' . wp_json_encode( $ended ) );
 		$this->assertGreaterThan( 0, $ended['needs_check'] ?? 0, 'no run ended needs_check: ' . wp_json_encode( $ended ) );
+	}
+
+	/**
+	 * One batch of the random test, then time moves on past the retry wait and any stalled lock.
+	 */
+	private function random_batch(): void {
+		try {
+			SyncJob::batch();
+		} catch ( LabCrash $e ) {
+			Lock::release( 'sync' );
+		}
+		remove_all_actions( 'perfacct_entry_created' );
+		Settings::update_state( array( 'pause_until' => null ) );
+		Clock::set_offset( Clock::now() - time() + 700 );
+	}
+
+	private function sending_count(): int {
+		global $wpdb;
+		return (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE status = %s', Lifecycle::records_table(), 'sending' ) );
 	}
 
 	/**
