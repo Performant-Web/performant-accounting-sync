@@ -195,6 +195,8 @@ final class PreviewTest extends BuilderCase {
 		QueryCount::start();
 		$this->call( 'GET', '/preview', array( 'order' => $order->get_id() ) );
 		$ours = QueryCount::ours();
+		// A floor: an empty or mis-filtered query log must not pass the ceiling.
+		$this->assertGreaterThan( 0, count( $ours ), 'No query of ours was counted.' );
 		$this->assertLessThanOrEqual( 4, count( $ours ), implode( "\n", array_column( $ours, 0 ) ) );
 	}
 
