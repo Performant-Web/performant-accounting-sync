@@ -157,6 +157,22 @@ final class LookupTest extends WP_UnitTestCase {
 		$this->assertNotContains( '/api.xro/2.0/Invoices', $paths );
 	}
 
+	/**
+	 * The CreditNotes list filters on Reference with Xero's documented `where` forms (SPEC §16).
+	 */
+	public function test_a_refund_lookup_sends_xeros_reference_filters_to_credit_notes(): void {
+		Lookup::exact( $this->client(), $this->refund_record() );
+		Lookup::by_label( $this->client(), $this->refund_record() );
+		$sent = array_map( static fn( $r ) => array( $r['path'], $r['where'] ), $this->gets() );
+		$this->assertSame(
+			array(
+				array( '/api.xro/2.0/CreditNotes', 'Reference=="WC-1001 R [9f8e7d6c-r1234]"' ),
+				array( '/api.xro/2.0/CreditNotes', 'Reference.StartsWith("WC-1001 R ")' ),
+			),
+			$sent
+		);
+	}
+
 	public function test_deleted_and_voided_credit_notes_are_dropped_and_another_refund_is_ignored(): void {
 		XeroLab::seed_invoice( 'WC-1001 R [9f8e7d6c-r1234]', '13.56', 'DELETED', true );
 		XeroLab::seed_invoice( 'WC-1001 R [9f8e7d6c-r1234]', '13.56', 'VOIDED', true );
