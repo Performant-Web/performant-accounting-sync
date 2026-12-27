@@ -180,6 +180,8 @@ final class MappingTabTest extends WP_UnitTestCase {
 		QueryCount::start();
 		$this->page();
 		$ours = QueryCount::ours();
+		// A floor: an empty or mis-filtered query log must not pass the ceiling.
+		$this->assertGreaterThan( 0, count( $ours ), 'No query of ours was counted.' );
 		$this->assertLessThanOrEqual( 12, count( $ours ), implode( "\n", array_column( $ours, 0 ) ) );
 	}
 }
