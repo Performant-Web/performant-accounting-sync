@@ -34,7 +34,7 @@ jobs:
     steps:
       - id: plan
         if: github.event_name == 'pull_request'
-        uses: Performant-Web/ci/.github/actions/ci-plan@ce9dc2e127b01ea1f1b6de6b567c75e913a7fae8 # v1.0.0
+        uses: Performant-Web/ci/.github/actions/ci-plan@604d698d39456c7233702d504ff9a4228e0f5fe2 # main 2026-12-28 (ci#100: npm 11)
 
       - name: Nothing to check
         if: steps.plan.outputs.docs-only == 'true'
@@ -76,3 +76,14 @@ jobs:
           path: .check-logs/
           include-hidden-files: true
           if-no-files-found: ignore
+
+      # Screenshots and traces the specs save, to download from the run (factory#1178).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.plan.outputs.docs-only != 'true'
+        with:
+          name: test-results
+          path: |
+            artifacts/test-results/
+            artifacts/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 14
