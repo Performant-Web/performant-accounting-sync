@@ -31,7 +31,7 @@ test( 'the reviewer key is minted only in post, after guard and review, and only
 	const post = job( review, 'post' );
 	assert.doesNotMatch( guard, /secrets\.|REVIEWE?R?_APP|create-github-app-token|CLAUDE_CODE_OAUTH_TOKEN/, 'the guard holds no secret at all' );
 	assert.doesNotMatch( rev, /REVIEWE?R?_APP/, 'the review job never sees the reviewer key' );
-	assert.match( post, /app-id: \$\{\{ vars\.REVIEWER_APP_ID \}\}/ );
+	assert.match( post, /client-id: \$\{\{ vars\.REVIEWER_CLIENT_ID \}\}/ );
 	assert.match( post, /private-key: \$\{\{ secrets\.REVIEWER_APP_PRIVATE_KEY \}\}/ );
 	assert.match( post, /needs: \[guard, review\]/ );
 	assert.match( post, /^ {4}if: needs\.guard\.outputs\.ok == 'true'$/m );
