@@ -16,6 +16,9 @@ require_once dirname( __DIR__, 2 ) . '/fixtures/xero/XeroLab.php';
 
 /**
  * Names each test to the lab, then reports what the lab refused once the last test is done.
+ *
+ * Uses BeforeTestHook, not the AfterTestHook that #153 specified: the lab needs the test's name while
+ * the test runs, so every call carries it. An after-hook would learn the name only once the test had ended.
  */
 final class ForbiddenXeroCalls implements BeforeTestHook, AfterLastTestHook {
 

@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<!--
+	Child run for ForbiddenXeroCallsTest: the same bootstrap and extension as the main suite, one throwaway test.
+	Not used by bin/check; the main suite's <directory> (tests/phpunit) does not reach this folder.
+-->
+<phpunit
+	bootstrap="../../phpunit/bootstrap.php"
+	backupGlobals="false"
+	colors="false"
+	beStrictAboutOutputDuringTests="true"
+	convertDeprecationsToExceptions="true"
+	>
+	<extensions>
+		<extension class="Performant\AccountingSync\Tests\Support\ForbiddenXeroCalls"/>
+	</extensions>
+	<testsuites>
+		<testsuite name="forbidden-run">
+			<file>ThrowawayPutTest.php</file>
+		</testsuite>
+	</testsuites>
+</phpunit>
