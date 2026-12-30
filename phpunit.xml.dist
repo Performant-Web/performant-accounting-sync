@@ -6,6 +6,9 @@
 	beStrictAboutOutputDuringTests="true"
 	convertDeprecationsToExceptions="true"
 	>
+	<extensions>
+		<extension class="Performant\AccountingSync\Tests\Support\ForbiddenXeroCalls"/>
+	</extensions>
 	<testsuites>
 		<testsuite name="performant-accounting-sync-for-woocommerce">
 			<directory suffix="Test.php">tests/phpunit</directory>

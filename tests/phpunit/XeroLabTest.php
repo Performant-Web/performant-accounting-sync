@@ -159,7 +159,8 @@ final class XeroLabTest extends WP_UnitTestCase {
 		$res = wp_remote_get( 'https://example.com/' );
 		$this->assertWPError( $res );
 		$this->assertSame( 'perfacct_lab', $res->get_error_code() );
-		$this->assertSame( 404, wp_remote_retrieve_response_code( $this->api( '/api.xro/2.0/Items' ) ) );
+		$this->assertSame( 405, wp_remote_retrieve_response_code( $this->api( '/api.xro/2.0/Items' ) ) );
+		$this->assertCount( 1, XeroLab::take_forbidden() );
 
 		$log = XeroLab::requests();
 		$this->assertSame( array( 'POST', 'identity.xero.com', '/connect/token' ), array( $log[0]['method'], $log[0]['host'], $log[0]['path'] ) );
@@ -204,5 +205,52 @@ final class XeroLabTest extends WP_UnitTestCase {
 		$taken = $create( 'Shop sales', 'k2' );
 		$this->assertSame( 400, wp_remote_retrieve_response_code( $taken ) );
 		$this->assertStringContainsString( 'The contact name Shop sales is already assigned', wp_remote_retrieve_body( $taken ) );
+	}
+
+	public function test_forbidden_calls_are_refused_and_listed(): void {
+		$headers = array( 'Authorization' => 'Bearer x' );
+		$calls   = array(
+			array( 'PUT', '/api.xro/2.0/Invoices', '' ),
+			array( 'DELETE', '/connections/x', '' ),
+			array( 'POST', '/api.xro/2.0/Invoices/abc', '{"Invoices":[{}]}' ),
+			array( 'POST', '/api.xro/2.0/Invoices', '{"Invoices":[{"InvoiceID":"abc"}]}' ),
+			array( 'PUT', '/api.xro/2.0/Payments', '' ),
+			array( 'GET', '/api.xro/2.0/BankTransactions', '' ),
+		);
+		foreach ( $calls as $call ) {
+			$response = wp_safe_remote_request(
+				self::API . $call[1],
+				array(
+					'method'  => $call[0],
+					'headers' => $headers,
+					'body'    => $call[2],
+				)
+			);
+			$this->assertSame( 405, wp_remote_retrieve_response_code( $response ), "{$call[0]} {$call[1]}" );
+			$this->assertSame( "Xero lab: forbidden call {$call[0]} {$call[1]}", json_decode( wp_remote_retrieve_body( $response ), true )['Message'] );
+		}
+		$taken = XeroLab::take_forbidden();
+		$this->assertSame(
+			array_map( static fn( $c ) => $c[0] . ' ' . $c[1], $calls ),
+			array_map( static fn( $c ) => $c['method'] . ' ' . $c['path'], $taken )
+		);
+		$this->assertStringContainsString( __FUNCTION__, $taken[0]['test'] );
+		$this->assertSame( array(), XeroLab::take_forbidden() );
+	}
+
+	public function test_normal_calls_are_not_forbidden(): void {
+		$headers = array( 'Authorization' => 'Bearer x' );
+		foreach ( array( 'Invoices', 'CreditNotes', 'Contacts' ) as $collection ) {
+			$post = array(
+				'headers' => $headers,
+				'body'    => '{"' . $collection . '":[{"Reference":"a"}]}',
+			);
+			wp_safe_remote_post( self::API . "/api.xro/2.0/{$collection}", $post );
+			wp_safe_remote_get( self::API . "/api.xro/2.0/{$collection}", array( 'headers' => $headers ) );
+		}
+		wp_safe_remote_get( self::API . '/api.xro/2.0/Invoices?IDs=a,b', array( 'headers' => $headers ) );
+		wp_safe_remote_get( self::API . '/api.xro/2.0/CreditNotes/abc-123', array( 'headers' => $headers ) );
+		wp_safe_remote_post( 'https://identity.xero.com/connect/revocation', array( 'body' => array( 'token' => 'x' ) ) );
+		$this->assertSame( array(), XeroLab::take_forbidden() );
 	}
 }

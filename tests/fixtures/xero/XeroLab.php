@@ -87,6 +87,18 @@ final class XeroLab {
 	private static array $request = array();
 
 	/**
+	 * Calls SPEC §6 items 2 and 7 forbid, kept across tests so the PHPUnit run can fail on them.
+	 *
+	 * @var array<int, array<string, string>>
+	 */
+	private static array $forbidden = array();
+
+	/**
+	 * The running test's name, set by the ForbiddenXeroCalls extension.
+	 */
+	private static string $test = '';
+
+	/**
 	 * Start answering. Call in set_up.
 	 *
 	 * @param bool $persist Keep state in the option and the log in a file (the mu-plugin).
@@ -164,6 +176,91 @@ final class XeroLab {
 	}
 
 	/**
+	 * Every forbidden call made so far (SPEC §6 items 2 and 7): method, path, test.
+	 *
+	 * @return array<int, array<string, string>>
+	 */
+	public static function forbidden(): array {
+		return self::$forbidden;
+	}
+
+	/**
+	 * The forbidden calls, emptied: for a test that makes one on purpose.
+	 *
+	 * @return array<int, array<string, string>>
+	 */
+	public static function take_forbidden(): array {
+		$taken           = self::$forbidden;
+		self::$forbidden = array();
+		return $taken;
+	}
+
+	/**
+	 * Name the running test, for the forbidden-call list.
+	 *
+	 * @param string $test The test's name.
+	 */
+	public static function running_test( string $test ): void {
+		self::$test = $test;
+	}
+
+	/**
+	 * Whether a request to a Xero host is one the plugin must never make: an update, a delete, a
+	 * payment, a bank transaction, an allocation, or any call not in the route table.
+	 *
+	 * @param string $method The method.
+	 * @param string $path   The URL path.
+	 * @param mixed  $body   The request body.
+	 */
+	private static function is_forbidden( string $method, string $path, $body ): bool {
+		if ( 'PUT' === $method || 'DELETE' === $method ) {
+			return true;
+		}
+		$api = '/api.xro/2.0/';
+		if ( str_starts_with( $path, $api ) ) {
+			$rest = substr( $path, strlen( $api ) );
+			if ( 1 === preg_match( '#^(Payments|BatchPayments|BankTransactions|BankTransfers|Prepayments|Overpayments)#', $rest ) || str_contains( $path, '/Allocations' ) ) {
+				return true;
+			}
+			if ( 'POST' === $method && 1 === preg_match( '#^(Invoices|CreditNotes|Contacts)/#', $rest ) ) {
+				return true;
+			}
+			if ( 'POST' === $method && self::updates_an_entry( $rest, $body ) ) {
+				return true;
+			}
+		}
+		if ( isset( self::ROUTES[ $method . ' ' . $path ] ) ) {
+			return false;
+		}
+		return ! ( 'GET' === $method && 1 === preg_match( '#^/api\.xro/2\.0/CreditNotes/[0-9a-f-]+$#i', $path ) );
+	}
+
+	/**
+	 * Whether a POST body names an existing entry, which Xero treats as an update.
+	 *
+	 * @param string $collection The collection path after /api.xro/2.0/.
+	 * @param mixed  $body       The request body.
+	 */
+	private static function updates_an_entry( string $collection, $body ): bool {
+		$id_keys = array(
+			'Invoices'    => 'InvoiceID',
+			'CreditNotes' => 'CreditNoteID',
+			'Contacts'    => 'ContactID',
+		);
+		$json    = is_string( $body ) ? json_decode( $body, true ) : null;
+		if ( ! isset( $id_keys[ $collection ] ) || ! is_array( $json ) ) {
+			return false;
+		}
+		$entries = isset( $json[ $collection ] ) && is_array( $json[ $collection ] ) ? $json[ $collection ] : array( $json );
+		foreach ( $entries as $entry ) {
+			if ( is_array( $entry ) && isset( $entry[ $id_keys[ $collection ] ] ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * The `pre_http_request` filter.
 	 *
 	 * @param mixed                $preempt Earlier answer.
@@ -198,6 +295,14 @@ final class XeroLab {
 		}
 		$state = self::load();
 		$route = self::ROUTES[ $method . ' ' . $path ] ?? '';
+		if ( self::is_forbidden( $method, $path, $args['body'] ?? '' ) ) {
+			self::$forbidden[] = array(
+				'method' => $method,
+				'path'   => $path,
+				'test'   => self::$test,
+			);
+			return self::answer( 405, array( 'Message' => "Xero lab: forbidden call {$method} {$path}" ), $host, $state );
+		}
 		if ( '' === $route && 'GET' === $method && 1 === preg_match( '#^/api\.xro/2\.0/CreditNotes/[0-9a-f-]+$#i', $path ) ) {
 			$route = 'credit_one';
 		}

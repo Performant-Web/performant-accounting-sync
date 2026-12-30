@@ -92,10 +92,11 @@ final class ClientTest extends WP_UnitTestCase {
 		$this->assertSame( '', $this->api_requests()[0]['tenant'] );
 	}
 
-	public function test_post_sends_idempotency_key_and_404_is_no_answer(): void {
+	public function test_post_sends_idempotency_key_and_an_unknown_route_is_no_answer(): void {
 		$res = $this->client()->post( '/api.xro/2.0/Items', array( 'Items' => array() ), array( 'unitdp' => 4 ), array( 'idempotency_key' => 'k-1' ) );
 		$this->assertSame( 'no_answer', $res['kind'] );
-		$this->assertSame( 404, $res['code'] );
+		$this->assertSame( 405, $res['code'] );
+		$this->assertCount( 1, XeroLab::take_forbidden() ); // The lab refuses a route it does not know.
 		$reqs = $this->api_requests();
 		$this->assertSame( 'POST', $reqs[0]['method'] );
 		$this->assertSame( 'k-1', $reqs[0]['idempotency_key'] );
