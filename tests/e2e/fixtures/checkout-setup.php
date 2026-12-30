@@ -2,7 +2,7 @@
 /**
  * Test-only: `wp eval-file` this for tests/e2e/checkout.spec.ts (SPEC §11, F4). tests/ never ships (.distignore).
  *
- * - `make`: a virtual product at 12.00, Cash on delivery, CAD (the lab's base currency), no taxes, a "Checkout block"
+ * - `make`: a virtual product at 12.00, Cash on delivery, CAD (the lab's base currency), no taxes, the store open, a "Checkout block"
  *   page and a "Checkout classic" page; prints their ids as JSON. The settings it changes are kept to restore.
  * - `use <page id>`: point WooCommerce's checkout page at that page.
  * - `on`: after connecting, map the sales account and "no tax", trigger on `processing`, switch syncing on (unconfirmed).
@@ -22,7 +22,7 @@ use Performant\AccountingSync\Xero\OAuth;
 global $wpdb;
 $perfacct_mode    = $args[0] ?? 'make';
 $perfacct_key     = 'perfacct_e2e_checkout';
-$perfacct_options = array( 'woocommerce_checkout_page_id', 'woocommerce_currency', 'woocommerce_default_country', 'woocommerce_calc_taxes', 'woocommerce_default_customer_address', 'woocommerce_cod_settings' );
+$perfacct_options = array( 'woocommerce_checkout_page_id', 'woocommerce_currency', 'woocommerce_default_country', 'woocommerce_calc_taxes', 'woocommerce_default_customer_address', 'woocommerce_cod_settings', 'woocommerce_coming_soon' );
 
 /** Remove what an earlier `make` left, and restore the settings it changed. */
 $perfacct_clean = static function () use ( $perfacct_options, $perfacct_key ): void {
@@ -41,8 +41,14 @@ $perfacct_clean = static function () use ( $perfacct_options, $perfacct_key ): v
 		}
 	}
 	foreach ( $perfacct_options as $name ) {
-		if ( array_key_exists( $name, (array) ( $made['options'] ?? array() ) ) ) {
-			update_option( $name, $made['options'][ $name ] );
+		$kept = (array) ( $made['options'] ?? array() );
+		if ( ! array_key_exists( $name, $kept ) ) {
+			continue;
+		}
+		if ( false === $kept[ $name ] ) {
+			delete_option( $name );
+		} else {
+			update_option( $name, $kept[ $name ] );
 		}
 	}
 	delete_option( $perfacct_key );
@@ -86,6 +92,8 @@ switch ( $perfacct_mode ) {
 		update_option( 'woocommerce_currency', 'CAD' );
 		update_option( 'woocommerce_default_country', 'CA:ON' );
 		update_option( 'woocommerce_calc_taxes', 'no' );
+		// A fresh store is "coming soon" to logged-out visitors: open it to the shopper.
+		update_option( 'woocommerce_coming_soon', 'no' );
 		update_option( 'woocommerce_default_customer_address', 'base' );
 		update_option( 'woocommerce_cod_settings', array_merge( (array) $perfacct_kept['woocommerce_cod_settings'], array( 'enabled' => 'yes', 'enable_for_methods' => array(), 'enable_for_virtual' => 'yes' ) ) );
 		echo wp_json_encode( $perfacct_made );
