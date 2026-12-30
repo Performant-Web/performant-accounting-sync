@@ -713,6 +713,8 @@ final class XeroLab {
 				return self::answer( 200, '<html>', $host, $state );
 			case '400':
 				return self::from_file( 'error-400.json', $host, $state );
+			case 'accounts-archived':
+				return self::from_file( 'accounts-archived.json', $host, $state );
 			case '400-account':
 				return self::from_file( 'error-400-account.json', $host, $state );
 			case '429':
