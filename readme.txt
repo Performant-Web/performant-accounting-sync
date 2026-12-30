@@ -1,4 +1,5 @@
 === Performant Accounting Sync for WooCommerce ===
+Contributors: performantweb
 Tags: xero, woocommerce, accounting, invoices, bookkeeping
 Requires at least: 6.8
 Tested up to: 7.2
