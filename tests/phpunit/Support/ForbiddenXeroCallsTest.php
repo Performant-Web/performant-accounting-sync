@@ -101,4 +101,32 @@ final class ForbiddenXeroCallsTest extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'PUT /api.xro/2.0/Invoices/', $output );
 		$this->assertStringContainsString( 'forbids', $output );
 	}
+
+	/**
+	 * The throwaway fixture must stay out of the main suite, or every CI run would fail on purpose.
+	 */
+	public function test_throwaway_fixture_is_not_in_the_main_suite(): void {
+		$root   = dirname( __DIR__, 3 );
+		$config = simplexml_load_file( $root . '/phpunit.xml.dist' );
+		$this->assertNotFalse( $config );
+
+		$directories = array();
+		foreach ( $config->xpath( '//testsuite/directory' ) as $directory ) {
+			$directories[] = trim( (string) $directory );
+		}
+		$this->assertNotEmpty( $directories, 'phpunit.xml.dist must name at least one test directory.' );
+		foreach ( $directories as $directory ) {
+			$this->assertTrue(
+				'tests/phpunit' === $directory || str_starts_with( $directory, 'tests/phpunit/' ),
+				"The main suite must stay under tests/phpunit, not {$directory}."
+			);
+			$this->assertStringNotContainsString( 'fixtures', $directory );
+		}
+
+		// The fixture's class is only loaded by the child run, so it is absent from this process.
+		$this->assertFalse(
+			class_exists( \Performant\AccountingSync\Tests\Fixtures\ThrowawayPutTest::class, false ),
+			'ThrowawayPutTest must not load in the main run.'
+		);
+	}
 }
