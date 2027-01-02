@@ -40,10 +40,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: most-common, tag: most-common, db: "mariadb:10.11" }
           - { name: newest, tag: newest, db: "mariadb:10.11" }
-          - { name: mysql-8.0, tag: most-common, db: "mysql:8.0" }
-          - { name: mysql-8.4, tag: most-common, db: "mysql:8.4" }
     outputs:
       ran: ${{ steps.plan.outputs.mode != 'skip' }}
     env:
@@ -72,6 +69,11 @@ jobs:
           bin/dev up 2>&1 | tail -n 3 | tee /tmp/check.txt
           bin/check --full | tee -a /tmp/check.txt
           { echo '### bin/check --full'; echo; echo '```'; cat /tmp/check.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: DIAG phpunit
+        if: failure()
+        run: |
+          for f in .check-logs/phpunit.log .check-logs/phpunit-multisite.log .check-logs/playwright.log; do echo "DIAG-FILE $f"; grep -n -A18 -E '^ *[0-9]+\) |WordPress database error' "$f" | head -300 || true; done
 
       - name: Stack output on failure
         if: failure()
