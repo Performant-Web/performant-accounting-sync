@@ -5,8 +5,15 @@ name: dev-nightly
 # specs it changed (dev-check.yml, bin/check --gate). The same image and steps
 # as dev-check.
 #
-# A failure opens an issue; a later failure comments on the open one, and a
-# pass closes it. Runs only if main changed since the last successful run, and
+# Several setups since 2027-01-01 (factory#1218): the most common one, the
+# oldest supported PHP and WordPress (not yet where WooCommerce is on: bin/dev
+# installs the newest WooCommerce, which that WordPress can't run), the newest
+# PHP with WordPress trunk, and MySQL 8.0 and 8.4. One stack for every test: a failing setup is reproduced with
+# the bin/dev line its issue gives.
+#
+# A failure opens an issue that names the failing setups; a later failure
+# comments on the open one, and a night where every setup passes closes it.
+# Runs only if main changed since the last successful run, and
 # every Monday regardless (Performant-Web/ci ci-plan, factory#119).
 
 on:
@@ -23,18 +30,30 @@ concurrency:
 
 jobs:
   full:
+    name: full (${{ matrix.name }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     permissions:
       actions: read
       contents: read
-      issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: most-common, tag: most-common, db: "mariadb:10.11" }
+          - { name: newest, tag: newest, db: "mariadb:10.11" }
+          - { name: mysql-8.0, tag: most-common, db: "mysql:8.0" }
+          - { name: mysql-8.4, tag: most-common, db: "mysql:8.4" }
+    outputs:
+      ran: ${{ steps.plan.outputs.mode != 'skip' }}
     env:
+      DEV_IMAGE_TAG: ${{ matrix.tag }}
+      DB_IMAGE: ${{ matrix.db }}
       QUERY_MONITOR: "off"
     steps:
       - id: plan
         if: github.event_name == 'schedule'
-        uses: Performant-Web/ci/.github/actions/ci-plan@604d698d39456c7233702d504ff9a4228e0f5fe2 # main 2026-12-28 (ci#100: npm 11)
+        uses: Performant-Web/ci/.github/actions/ci-plan@f4073ee303664cdd5a716dfd2923e2cfee0e6ff5 # main 2027-01-01 (ci#101: plugins stay active for e2e)
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.plan.outputs.mode != 'skip'
@@ -43,7 +62,7 @@ jobs:
 
       - name: Get the images
         if: steps.plan.outputs.mode != 'skip'
-        run: .github/scripts/dev-image.sh most-common
+        run: .github/scripts/dev-image.sh "$DEV_IMAGE_TAG" "$DB_IMAGE"
 
       - name: bin/dev up, then bin/check --full
         id: check
@@ -61,7 +80,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.plan.outputs.mode != 'skip'
         with:
-          name: check-logs
+          name: check-logs-${{ matrix.name }}
           path: .check-logs/
           include-hidden-files: true
           if-no-files-found: ignore
@@ -70,40 +89,81 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.plan.outputs.mode != 'skip'
         with:
-          name: test-results
+          name: test-results-${{ matrix.name }}
           path: |
             artifacts/test-results/
             artifacts/playwright-report/
           if-no-files-found: ignore
           retention-days: 14
 
-      # One issue: opened on the first failure, commented on after that, closed
-      # when the night passes again.
+      - name: Keep the summary for the issue
+        if: always() && steps.plan.outputs.mode != 'skip'
+        env:
+          LEG: ${{ matrix.name }}
+          STATUS: ${{ job.status }}
+        run: |
+          mkdir -p /tmp/leg
+          { echo "$STATUS"; grep -E '^(FAIL|PASS|SKIP|bin/check)' /tmp/check.txt 2>/dev/null | head -n 30 || true; } > "/tmp/leg/$LEG.txt"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.plan.outputs.mode != 'skip'
+        with:
+          name: leg-${{ matrix.name }}
+          path: /tmp/leg/
+          retention-days: 3
+
+  # One issue: opened on the first failure, commented on after that, closed
+  # when a night passes on every setup.
+  report:
+    needs: full
+    if: always() && needs.full.outputs.ran == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: leg-*
+          path: legs
+          merge-multiple: true
+
       - name: Open or update the issue
-        if: (failure() || success()) && steps.plan.outputs.mode != 'skip'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          PASSED: ${{ job.status == 'success' }}
+          PASSED: ${{ needs.full.result == 'success' }}
         run: |
           title="Nightly: bin/check --full fails on main"
           open=$(gh issue list --state open --search "in:title \"$title\"" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n1)
           if [ "$PASSED" = true ]; then
             if [ -n "$open" ]; then
-              gh issue close "$open" --comment "Passes again: $RUN_URL"
+              gh issue close "$open" --comment "Passes again on every setup: $RUN_URL"
             fi
             exit 0
           fi
-          summary=$(grep -E '^(FAIL|PASS|SKIP|bin/check)' /tmp/check.txt 2>/dev/null | head -n 30 || true)
           tick='`'
-          body="The nightly ${tick}bin/check --full${tick} failed on ${tick}main${tick}. Reproduce it with ${tick}bin/dev up${tick}, then ${tick}bin/check --full${tick}.
+          body="The nightly ${tick}bin/check --full${tick} failed on ${tick}main${tick}. Run: $RUN_URL (logs in its check-logs artifacts)"
+          for f in legs/*.txt; do
+            [ -f "$f" ] || continue
+            [ "$(head -n1 "$f")" = success ] && continue
+            name=$(basename "$f" .txt)
+            case "$name" in
+              mysql-8.0) how="bin/dev up DB_IMAGE=mysql:8.0" ;;
+              mysql-8.4) how="bin/dev up DB_IMAGE=mysql:8.4" ;;
+              *) how="bin/dev up DEV_IMAGE_TAG=$name" ;;
+            esac
+            body="$body
 
-          Run: $RUN_URL (logs in its check-logs artifact)
+          **$name** failed. Reproduce it with ${tick}$how${tick}, then ${tick}bin/check --full${tick}.
 
           ${tick}${tick}${tick}
-          ${summary:-(no output: see the run)}
+          $(tail -n +2 "$f")
           ${tick}${tick}${tick}"
+          done
+          body=$(printf '%s\n' "$body" | sed 's/^          //')
           if [ -n "$open" ]; then
             gh issue comment "$open" --body "$body"
           else

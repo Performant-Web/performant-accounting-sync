@@ -25,7 +25,7 @@ concurrency:
 jobs:
   dev-check:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     permissions:
       contents: read
       pull-requests: read
@@ -34,7 +34,7 @@ jobs:
     steps:
       - id: plan
         if: github.event_name == 'pull_request'
-        uses: Performant-Web/ci/.github/actions/ci-plan@604d698d39456c7233702d504ff9a4228e0f5fe2 # main 2026-12-28 (ci#100: npm 11)
+        uses: Performant-Web/ci/.github/actions/ci-plan@f4073ee303664cdd5a716dfd2923e2cfee0e6ff5 # main 2027-01-01 (ci#101: plugins stay active for e2e)
 
       - name: Nothing to check
         if: steps.plan.outputs.docs-only == 'true'
