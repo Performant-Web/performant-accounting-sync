@@ -257,34 +257,39 @@ class LifecycleMultisiteTest extends WP_UnitTestCase {
 		$b = self::factory()->blog->create();
 		XeroLab::start();
 		add_filter( 'pre_http_request', array( $this, 'watch' ), 0, 3 );
-		$this->on(
-			$a,
-			function () {
-				$this->connect_here();
-				$this->assertTrue( OAuth::is_connected() );
-				update_option( 'perfacct_keep_data', 1 );
-				update_option( 'perfacct_settings', array( 'x' => 1 ), false );
-				update_option( 'perfacct_log', array( $this->log_line() ), false );
-			}
-		);
-		Lifecycle::uninstall_all();
-		$kept = $this->on(
-			$a,
-			function () {
-				return array(
-					$this->exists( Lifecycle::records_table() ) && $this->exists( Lifecycle::contacts_table() ),
-					array( 'x' => 1 ) === get_option( 'perfacct_settings' ),
-					'kept' === ( get_option( 'perfacct_log' )[0]['type'] ?? '' ),
-					1 === (int) get_option( 'perfacct_db_version' ),
-					false !== get_option( 'perfacct_site_key', false ),
-					false !== get_option( 'perfacct_installed_at', false ),
-					false === get_option( Vault::TOKENS, false ) && false === get_option( Vault::CREDENTIALS, false ),
-				);
-			}
-		);
-		$this->assertSame( array( true, true, true, true, true, true, true ), $kept );
-		$this->assertSame( array(), $this->on( $b, fn() => $this->our_leftovers_here() ) );
-		$this->assertSame( 1, $this->revokes() );
-		XeroLab::stop();
+		try {
+			$this->on(
+				$a,
+				function () {
+					$this->connect_here();
+					$this->assertTrue( OAuth::is_connected() );
+					update_option( 'perfacct_keep_data', 1 );
+					update_option( 'perfacct_settings', array( 'x' => 1 ), false );
+					update_option( 'perfacct_log', array( $this->log_line() ), false );
+				}
+			);
+			Lifecycle::uninstall_all();
+			$kept = $this->on(
+				$a,
+				function () {
+					return array(
+						$this->exists( Lifecycle::records_table() ) && $this->exists( Lifecycle::contacts_table() ),
+						array( 'x' => 1 ) === get_option( 'perfacct_settings' ),
+						'kept' === ( get_option( 'perfacct_log' )[0]['type'] ?? '' ),
+						1 === (int) get_option( 'perfacct_db_version' ),
+						false !== get_option( 'perfacct_site_key', false ),
+						false !== get_option( 'perfacct_installed_at', false ),
+						false === get_option( Vault::TOKENS, false ) && false === get_option( Vault::CREDENTIALS, false ),
+					);
+				}
+			);
+			$this->assertSame( array( true, true, true, true, true, true, true ), $kept );
+			$this->assertSame( array(), $this->on( $b, fn() => $this->our_leftovers_here() ) );
+			$this->assertSame( 1, $this->revokes(), 'Paths seen: ' . wp_json_encode( $this->watched ) );
+		} finally {
+			// Leave no filter behind: a failed assertion must not leak the watcher or the lab into later tests.
+			remove_filter( 'pre_http_request', array( $this, 'watch' ), 0 );
+			XeroLab::stop();
+		}
 	}
 }
