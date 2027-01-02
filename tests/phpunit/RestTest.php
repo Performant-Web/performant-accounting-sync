@@ -51,6 +51,13 @@ final class RestTest extends WP_UnitTestCase {
 	 */
 	private int $admin;
 
+	/**
+	 * Whether this test made real (not temporary) tables, to drop in tear_down().
+	 *
+	 * @var bool
+	 */
+	private bool $real_tables = false;
+
 	public function set_up(): void {
 		parent::set_up();
 		XeroLab::start();
@@ -67,6 +74,9 @@ final class RestTest extends WP_UnitTestCase {
 	}
 
 	public function tear_down(): void {
+		if ( $this->real_tables ) {
+			$this->drop_real_tables();
+		}
 		XeroLab::stop();
 		Vault::forget();
 		wp_set_current_user( 0 );
@@ -369,11 +379,30 @@ final class RestTest extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Install the tables for real: the suite's temporary tables can't be named twice in one query, on MySQL,
+	 * and Remove old records looks for an order's refund records with a self-join.
+	 */
+	private function install_real_tables(): void {
+		remove_filter( 'query', array( $this, '_create_temporary_tables' ) );
+		remove_filter( 'query', array( $this, '_drop_temporary_tables' ) );
+		$this->real_tables = true;
+		$this->drop_real_tables();
+		Lifecycle::install();
+	}
+
+	private function drop_real_tables(): void {
+		global $wpdb;
+		$wpdb->query( 'DROP TABLE IF EXISTS `' . Lifecycle::records_table() . '`' ); // phpcs:ignore WordPress.DB
+		$wpdb->query( 'DROP TABLE IF EXISTS `' . Lifecycle::contacts_table() . '`' ); // phpcs:ignore WordPress.DB
+		delete_option( 'perfacct_db_version' );
+	}
+
+	/**
 	 * Connect, then add one old record that may be removed and one that may not.
 	 */
 	private function old_records(): string {
 		$this->connect_through( 'one' );
-		Lifecycle::install();
+		$this->install_real_tables();
 		$tenant = OAuth::tenant()['id'];
 		foreach ( array( 'created', 'waiting' ) as $i => $status ) {
 			Ledger::insert(
